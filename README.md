@@ -155,7 +155,6 @@ A **Windows 11-style File Explorer** built from scratch for macOS. Powered by El
 git clone https://github.com/Sendg001/windows-explorer-mac.git
 cd windows-explorer-mac
 npm install
-npm run icons
 npm start
 ```
 
