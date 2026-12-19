@@ -1,0 +1,1126 @@
+/* ============================================================
+   File Explorer — Renderer logic
+   ============================================================ */
+const API = window.explorerAPI;
+const $ = (sel, scope = document) => scope.querySelector(sel);
+const $$ = (sel, scope = document) => Array.from(scope.querySelectorAll(sel));
+
+/* ---------------- State ---------------- */
+const state = {
+  home: '/Users/senzeng',
+  tabs: [],
+  activeTab: 0,
+  clipboard: null, // { mode: 'copy'|'cut', sources: [] }
+  navCollapsed: false,
+  previewShown: false,
+  searchQuery: '',
+  sort: { key: 'name', dir: 'asc' },
+  view: 'details', // details | grid | list | tiles
+  columnOrder: ['name', 'mtime', 'kind', 'size'],
+  iconCache: new Map(),
+};
+
+let currentJob = null; // { id, cancelled }
+
+let TAB_ID = 0;
+function newTab(path) {
+  const tab = { id: ++TAB_ID, path: path || state.home, history: [], hIndex: -1, selected: new Set(), anchor: null, renaming: null };
+  state.tabs.push(tab);
+  if (path) pushHistory(tab, path);
+  state.activeTab = state.tabs.length - 1;
+  renderTabs();
+  navigateTo(path || state.home, false);
+}
+const active = () => state.tabs[state.activeTab];
+
+function pushHistory(tab, path) {
+  if (tab.history[tab.hIndex] === path) return;
+  tab.history = tab.history.slice(0, tab.hIndex + 1);
+  tab.history.push(path);
+  tab.hIndex = tab.history.length - 1;
+  updateNavButtons();
+}
+
+/* ---------------- Icons ---------------- */
+function iconSVG(name, size = 20) {
+  const P = {
+    folder: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#ffc83d" d="M2 6.5A1.5 1.5 0 0 1 3.5 5h5.2l1.7 2h10.1A1.5 1.5 0 0 1 22 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 2 18.5v-12z"/><path fill="#ffb900" d="M2 9.5h20v9a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 2 18.5v-9z"/></svg>`,
+    drive: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#8a8f98" d="M3 7h18v10H3V7z"/><path fill="#b6bbc4" d="M3 7h18v2H3V7z"/><circle cx="17.5" cy="14.5" r="1.2" fill="#4caf50"/></svg>`,
+    home: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#d58300" d="M12 3l9 8h-3v10h-5v-6h-2v6H6V11H3l9-8z"/></svg>`,
+    network: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#0067c0" d="M12 2a10 10 0 0 0-10 10h3a7 7 0 0 1 14 0h3A10 10 0 0 0 12 2zm0 6a4 4 0 0 0-4 4h8a4 4 0 0 0-4-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg>`,
+    txt: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#fff" stroke="#9aa0a6" d="M6 2h9l5 5v15H6V2z"/><path fill="#e8eaed" d="M15 2v5h5"/><path fill="#5f6368" d="M9 12h8v1.5H9V12zm0 3h8v1.5H9V15zm0 3h5v1.5H9V18z"/></svg>`,
+    img: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#fff" stroke="#9aa0a6" d="M4 4h16v16H4V4z"/><circle cx="9" cy="9" r="2" fill="#f9ab00"/><path fill="#34a853" d="M4 17l5-5 4 4 3-3 4 4H4z"/></svg>`,
+    video: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><rect x="3" y="5" width="18" height="14" rx="2" fill="#7b1fa2"/><path fill="#fff" d="M10 9l5 3-5 3V9z"/></svg>`,
+    audio: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#e91e63" d="M9 3v12.5a3 3 0 1 0 2 2.8V8h6V3H9z"/></svg>`,
+    pdf: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#fff" stroke="#9aa0a6" d="M6 2h9l5 5v15H6V2z"/><path fill="#e8eaed" d="M15 2v5h5"/><text x="7" y="18" font-size="7" fill="#d32f2f" font-family="Arial" font-weight="bold">PDF</text></svg>`,
+    zip: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#fbc02d" d="M6 2h9l5 5v15H6V2z"/><path fill="#f57f17" d="M10 2h3v3h-3V2zm0 3h3v3h-3V5zm0 3h3v3h-3V8z"/></svg>`,
+    code: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#fff" stroke="#9aa0a6" d="M6 2h9l5 5v15H6V2z"/><path fill="#e8eaed" d="M15 2v5h5"/><path fill="#1a73e8" d="M10 12l-2 2 2 2m4-4l2 2-2 2" stroke="#1a73e8" stroke-width="1.5" fill="none"/></svg>`,
+    doc: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#fff" stroke="#9aa0a6" d="M6 2h9l5 5v15H6V2z"/><path fill="#e8eaed" d="M15 2v5h5"/><text x="7.5" y="17" font-size="8" fill="#1a73e8" font-family="Arial" font-weight="bold">W</text></svg>`,
+    xls: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#fff" stroke="#9aa0a6" d="M6 2h9l5 5v15H6V2z"/><path fill="#e8eaed" d="M15 2v5h5"/><text x="7.5" y="17" font-size="8" fill="#188038" font-family="Arial" font-weight="bold">X</text></svg>`,
+    exe: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#5f6368" d="M7 3h10l3 3v15H4V6l3-3z"/><path fill="#fff" d="M8 10h8v7H8V10z"/><circle cx="11" cy="13" r="1" fill="#5f6368"/></svg>`,
+    generic: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#fff" stroke="#9aa0a6" d="M6 2h9l5 5v15H6V2z"/><path fill="#e8eaed" d="M15 2v5h5"/></svg>`,
+  };
+  return P[name] || P.generic;
+}
+
+function iconFor(item, size = 20) {
+  if (item.isDir) return iconSVG(item.isSymlink ? 'folder' : 'folder', size);
+  const ext = (item.name.split('.').pop() || '').toLowerCase();
+  if (['png','jpg','jpeg','gif','bmp','webp','svg','heic','ico'].includes(ext)) return iconSVG('img', size);
+  if (['mp4','mov','mkv','avi','wmv','flv'].includes(ext)) return iconSVG('video', size);
+  if (['mp3','wav','flac','m4a','aac','ogg'].includes(ext)) return iconSVG('audio', size);
+  if (ext === 'pdf') return iconSVG('pdf', size);
+  if (['zip','rar','7z','tar','gz','bz2'].includes(ext)) return iconSVG('zip', size);
+  if (['js','ts','jsx','tsx','json','html','css','py','swift','java','c','cpp','rb','go','sh','xml','vue'].includes(ext)) return iconSVG('code', size);
+  if (['doc','docx','rtf','md','txt','pages'].includes(ext)) return iconSVG('doc', size);
+  if (['xls','xlsx','csv','numbers'].includes(ext)) return iconSVG('xls', size);
+  if (['app','exe','dmg','pkg'].includes(ext)) return iconSVG('exe', size);
+  return iconSVG('generic', size);
+}
+
+/* ---------------- Formatting ---------------- */
+function formatSize(bytes) {
+  if (bytes === 0 || bytes == null) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0, n = bytes;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+function formatDate(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function formatEta(sec) {
+  if (!isFinite(sec) || sec <= 0) return '即将完成';
+  if (sec < 60) return `约 ${Math.ceil(sec)} 秒`;
+  if (sec < 3600) return `约 ${Math.floor(sec / 60)} 分 ${Math.ceil(sec % 60)} 秒`;
+  return `约 ${Math.floor(sec / 3600)} 小时 ${Math.floor((sec % 3600) / 60)} 分`;
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+/* ---------------- Toast / Modal ---------------- */
+let toastTimer;
+function toast(msg, error = false) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.className = `toast${error ? ' error' : ''}`;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add('hidden'), 2600);
+}
+function showProgress(label) {
+  const p = $('#progressToast');
+  p.innerHTML = `<div class="pt-label"><span>${esc(label)}</span></div><div class="pt-bar"><span></span></div>`;
+  p.classList.remove('hidden');
+}
+function hideProgress() { $('#progressToast').classList.add('hidden'); }
+
+function modal({ title, body, input, inputValue = '', hint, okText = '确定', cancelText = '取消', onOk }) {
+  $('#modalTitle').textContent = title;
+  let bodyHTML = `<div>${body || ''}</div>`;
+  if (input) bodyHTML += `<input id="modalInput" value="${esc(inputValue)}" />`;
+  if (hint) bodyHTML += `<div class="hint">${hint}</div>`;
+  $('#modalBody').innerHTML = bodyHTML;
+  const actions = $('#modalActions');
+  actions.innerHTML = `<button id="modalCancel">${cancelText}</button><button class="primary" id="modalOk">${okText}</button>`;
+  $('#modalBackdrop').classList.remove('hidden');
+  const close = () => $('#modalBackdrop').classList.add('hidden');
+  $('#modalCancel').onclick = close;
+  $('#modalOk').onclick = async () => {
+    const val = input ? $('#modalInput').value : null;
+    const result = onOk ? await onOk(val) : true;
+    if (result !== false) close();
+  };
+  if (input) {
+    const inp = $('#modalInput');
+    inp.focus(); inp.select();
+    inp.onkeydown = (e) => { if (e.key === 'Enter') $('#modalOk').click(); };
+  }
+}
+function closeModal() { $('#modalBackdrop').classList.add('hidden'); }
+$('#modalBackdrop').addEventListener('click', (e) => { if (e.target.id === 'modalBackdrop') closeModal(); });
+
+/* ============================================================
+   Navigation
+   ============================================================ */
+async function navigateTo(path, push = true) {
+  if (!path) return;
+  const tab = active();
+  if (path === '__NETWORK__') {
+    tab.path = path;
+    tab.selected.clear();
+    tab.items = [];
+    if (push) pushHistory(tab, path);
+    state.searchQuery = '';
+    $('#searchInput').value = '';
+    $('#searchbox').classList.remove('has-value');
+    renderAddressBar();
+    renderTabs();
+    renderNetwork();
+    updateNavButtons();
+    updateNavSelection();
+    return;
+  }
+  const res = await API.listDir(path);
+  if (!res.ok) {
+    // maybe it's a file
+    const stat = await API.getStat(path);
+    if (stat.ok && !stat.isDir) { API.openPath(path); return; }
+    toast(`无法访问：${path}`, true);
+    return;
+  }
+  tab.path = path;
+  tab.selected.clear();
+  tab.renaming = null;
+  tab.items = res.items;
+  if (push) pushHistory(tab, path);
+  state.searchQuery = '';
+  $('#searchInput').value = '';
+  $('#searchbox').classList.remove('has-value');
+  renderAddressBar();
+  renderTabs();
+  renderContent();
+  updateNavButtons();
+  updateNavSelection();
+}
+
+function updateNavButtons() {
+  const tab = active();
+  $('#backBtn').disabled = !tab || tab.hIndex <= 0;
+  $('#forwardBtn').disabled = !tab || tab.hIndex >= tab.history.length - 1;
+}
+function goBack() { const t = active(); if (t && t.hIndex > 0) { t.hIndex--; navigateTo(t.history[t.hIndex], false); updateNavButtons(); } }
+function goForward() { const t = active(); if (t && t.hIndex < t.history.length - 1) { t.hIndex++; navigateTo(t.history[t.hIndex], false); updateNavButtons(); } }
+async function goUp() {
+  const p = await API.getParent(active().path);
+  if (p.path !== active().path) navigateTo(p.path);
+}
+function refresh() { navigateTo(active().path, false); }
+
+$('#backBtn').onclick = goBack;
+$('#forwardBtn').onclick = goForward;
+$('#upBtn').onclick = goUp;
+$('#refreshBtn').onclick = refresh;
+
+/* ============================================================
+   Tabs
+   ============================================================ */
+function renderTabs() {
+  const el = $('#tabs');
+  el.innerHTML = state.tabs.map((tab, i) => {
+    const isNetwork = tab.path === '__NETWORK__';
+    const name = isNetwork ? '网络' : (tab.path === state.home ? '主页' : (tab.path.split('/').pop() || tab.path));
+    const isHome = tab.path === state.home;
+    return `<div class="tab ${i === state.activeTab ? 'active' : ''}" data-idx="${i}">
+      <span class="tab-icon">${isNetwork ? iconSVG('network', 15) : isHome ? iconSVG('home', 15) : iconSVG('folder', 15)}</span>
+      <span class="tab-label">${esc(name)}</span>
+      <button class="tab-close" data-close="${i}" title="关闭标签页">×</button>
+    </div>`;
+  }).join('');
+  $$('.tab').forEach(t => t.onclick = (e) => {
+    if (e.target.closest('.tab-close')) return;
+    switchTab(Number(t.dataset.idx));
+  });
+  $$('.tab-close').forEach(b => b.onclick = (e) => { e.stopPropagation(); closeTab(Number(b.dataset.close)); });
+}
+function switchTab(i) {
+  state.activeTab = i;
+  renderTabs();
+  const tab = active();
+  if (tab.items) renderContent(); else navigateTo(tab.path, false);
+  renderAddressBar();
+  updateNavButtons();
+  updateNavSelection();
+}
+function closeTab(i) {
+  state.tabs.splice(i, 1);
+  if (state.tabs.length === 0) { newTab(state.home); return; }
+  if (state.activeTab >= i) state.activeTab = Math.max(0, state.activeTab - 1);
+  switchTab(state.activeTab);
+}
+$('#newTabBtn').onclick = () => newTab(state.home);
+
+/* ============================================================
+   Address bar
+   ============================================================ */
+function renderAddressBar() {
+  const path = active()?.path || state.home;
+  const bc = $('#breadcrumb');
+  if (path === '__NETWORK__') {
+    bc.innerHTML = `<span class="crumb current">${iconSVG('network', 15)} 网络</span>`;
+    $('#pathInput').value = '网络';
+    return;
+  }
+  const parts = path.split('/').filter(Boolean);
+  let html = `<span class="crumb" data-path="/" title="根目录">${iconSVG('drive', 15)}</span>`;
+  let acc = '';
+  parts.forEach((p, i) => {
+    acc += '/' + p;
+    const isLast = i === parts.length - 1;
+    const label = p === state.home.split('/').pop() && acc === state.home ? '用户' : p;
+    html += `<span class="crumb-sep">›</span><span class="crumb ${isLast ? 'current' : ''}" data-path="${esc(acc)}">${esc(label)}</span>`;
+  });
+  bc.innerHTML = html;
+  $$('.crumb', bc).forEach(c => c.onclick = () => navigateTo(c.dataset.path));
+  $('#pathInput').value = path;
+}
+$('#breadcrumb').onclick = () => {
+  $('#breadcrumb').classList.add('hidden');
+  const inp = $('#pathInput');
+  inp.classList.add('active'); inp.focus(); inp.select();
+};
+$('#pathInput').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    let p = $('#pathInput').value.trim();
+    if (p === '网络' || p.toLowerCase() === 'network') p = '__NETWORK__';
+    else if (p === '~') p = state.home;
+    else if (p.startsWith('~/')) p = state.home + p.slice(1);
+    navigateTo(p);
+    $('#pathInput').classList.remove('active');
+    $('#breadcrumb').classList.remove('hidden');
+  } else if (e.key === 'Escape') {
+    $('#pathInput').classList.remove('active');
+    $('#breadcrumb').classList.remove('hidden');
+  }
+});
+$('#pathInput').addEventListener('blur', () => {
+  setTimeout(() => { $('#pathInput').classList.remove('active'); $('#breadcrumb').classList.remove('hidden'); }, 150);
+});
+
+/* ============================================================
+   Search
+   ============================================================ */
+let searchTimer;
+$('#searchInput').addEventListener('input', (e) => {
+  const q = e.target.value.trim();
+  $('#searchbox').classList.toggle('has-value', !!q);
+  clearTimeout(searchTimer);
+  if (!q) { state.searchQuery = ''; renderContent(); return; }
+  searchTimer = setTimeout(async () => {
+    showProgress('正在搜索…');
+    const res = await API.search(active().path, q, 300);
+    hideProgress();
+    state.searchQuery = q;
+    active().items = res.items || [];
+    active().selected.clear();
+    $('#contentTitle').textContent = `搜索结果：${q}`;
+    renderItems(active().items);
+    updateStatus();
+  }, 300);
+});
+$('#clearSearch').onclick = () => { $('#searchInput').value = ''; $('#searchbox').classList.remove('has-value'); state.searchQuery = ''; renderContent(); };
+
+/* ============================================================
+   Selection & content rendering
+   ============================================================ */
+function sortedItems(items) {
+  const { key, dir } = state.sort;
+  const arr = [...items];
+  arr.sort((a, b) => {
+    let r = 0;
+    if (key === 'name') r = a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    else if (key === 'mtime') r = a.mtime - b.mtime;
+    else if (key === 'size') r = (a.isDir ? -1 : a.size) - (b.isDir ? -1 : b.size);
+    else if (key === 'kind') r = a.kind.localeCompare(b.kind);
+    return dir === 'asc' ? r : -r;
+  });
+  return arr;
+}
+
+function renderContent() {
+  const tab = active();
+  const path = tab.path;
+  $('#contentTitle').textContent = state.searchQuery ? `搜索结果：${state.searchQuery}` : (path === state.home ? '主页' : (path.split('/').pop() || path));
+  if (path === state.home && !state.searchQuery) { renderHome(); return; }
+  if (state.view === 'gallery') { renderGallery(tab.items); return; }
+  renderItems(tab.items);
+}
+
+const COL_DEFS = {
+  name:  { label: '名称',     width: 'minmax(220px, 2fr)' },
+  mtime: { label: '修改日期', width: '170px' },
+  kind:  { label: '类型',     width: '150px' },
+  size:  { label: '大小',     width: '100px' },
+};
+let lastColumnDrag = 0;
+
+function cellHTML(it, key) {
+  if (key === 'name') return `<div class="cell name"><span class="item-icon">${iconFor(it, 20)}</span><span>${esc(it.name)}</span></div>`;
+  if (key === 'mtime') return `<div class="cell">${formatDate(it.mtime)}</div>`;
+  if (key === 'kind') return `<div class="cell">${esc(it.kind)}</div>`;
+  return `<div class="cell">${it.isDir ? '' : formatSize(it.size)}</div>`;
+}
+
+function bindColumnDrag(container, rawItems) {
+  const cols = $$('.dv-header .col', container);
+  let draggedKey = null;
+  cols.forEach(col => {
+    col.ondragstart = (e) => {
+      draggedKey = col.dataset.sort;
+      col.classList.add('dragging');
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', draggedKey); } catch (_) {}
+    };
+    col.ondragend = () => {
+      lastColumnDrag = Date.now();
+      col.classList.remove('dragging');
+      cols.forEach(c => c.classList.remove('drag-over'));
+      draggedKey = null;
+    };
+    col.ondragover = (e) => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (draggedKey && col.dataset.sort !== draggedKey) col.classList.add('drag-over');
+    };
+    col.ondragleave = () => col.classList.remove('drag-over');
+    col.ondrop = (e) => {
+      e.preventDefault();
+      lastColumnDrag = Date.now();
+      col.classList.remove('drag-over');
+      const from = draggedKey || e.dataTransfer.getData('text/plain');
+      const to = col.dataset.sort;
+      if (!from || from === to) return;
+      const order = [...state.columnOrder];
+      const fi = order.indexOf(from), ti = order.indexOf(to);
+      if (fi < 0 || ti < 0) return;
+      order.splice(fi, 1);
+      order.splice(ti, 0, from);
+      state.columnOrder = order;
+      renderItems(rawItems);
+    };
+  });
+}
+
+function renderItems(items) {
+  const body = $('#contentBody');
+  const arr = sortedItems(items || []);
+  if (!arr.length) {
+    body.innerHTML = `<div class="empty-state">${iconSVG('folder', 56)}<div class="es-title">此文件夹为空</div><div class="es-sub">在空白处右键新建项目</div></div>`;
+    updateStatus(0);
+    return;
+  }
+  if (state.view === 'details') {
+    const order = state.columnOrder.filter(k => COL_DEFS[k]);
+    const gridCols = order.map(k => COL_DEFS[k].width).join(' ');
+    let html = `<div class="dv-header" style="grid-template-columns:${gridCols}">${order.map(k => {
+      const s = state.sort.key === k ? `<span class="sort-indicator">${state.sort.dir === 'asc' ? '▲' : '▼'}</span>` : '';
+      return `<div class="col ${state.sort.key === k ? 'sorted' : ''}" data-sort="${k}" draggable="true" title="拖动可调整列顺序">${COL_DEFS[k].label}${s}</div>`;
+    }).join('')}</div>`;
+    html += `<div class="dv-rows">${arr.map(it => `
+      <div class="dv-row ${active().selected.has(it.path) ? 'selected' : ''}" style="grid-template-columns:${gridCols}" data-path="${esc(it.path)}">
+        ${order.map(k => cellHTML(it, k)).join('')}
+      </div>`).join('')}</div>`;
+    body.innerHTML = html;
+    bindColumnDrag(body, items);
+    $$('.dv-header .col').forEach(c => c.onclick = () => {
+      if (Date.now() - lastColumnDrag < 350) return;
+      const k = c.dataset.sort;
+      if (state.sort.key === k) state.sort.dir = state.sort.dir === 'asc' ? 'desc' : 'asc';
+      else state.sort = { key: k, dir: 'asc' };
+      renderItems(items);
+    });
+  } else if (state.view === 'grid') {
+    body.innerHTML = `<div class="grid-view">${arr.map(it => `
+      <div class="grid-item ${active().selected.has(it.path) ? 'selected' : ''}" data-path="${esc(it.path)}">
+        <span class="item-icon">${iconFor(it, 38)}</span>
+        <span class="grid-label">${esc(it.name)}</span>
+      </div>`).join('')}</div>`;
+  } else if (state.view === 'list') {
+    body.innerHTML = `<div class="list-view">${arr.map(it => `
+      <div class="list-item ${active().selected.has(it.path) ? 'selected' : ''}" data-path="${esc(it.path)}">
+        <span class="item-icon">${iconFor(it, 18)}</span>
+        <span>${esc(it.name)}</span>
+      </div>`).join('')}</div>`;
+  } else if (state.view === 'tiles') {
+    body.innerHTML = `<div class="tiles-view">${arr.map(it => `
+      <div class="tile-item ${active().selected.has(it.path) ? 'selected' : ''}" data-path="${esc(it.path)}">
+        <span class="item-icon">${iconFor(it, 36)}</span>
+        <span class="tile-meta"><span class="t-name">${esc(it.name)}</span><span class="t-sub">${it.isDir ? '文件夹' : formatSize(it.size)} · ${formatDate(it.mtime)}</span></span>
+      </div>`).join('')}</div>`;
+  }
+  bindItemEvents(body, arr);
+  updateStatus(arr.length);
+}
+
+function bindItemEvents(container, arr) {
+  const rows = $$('[data-path]', container);
+  rows.forEach(row => {
+    const p = row.dataset.path;
+    row.onclick = (e) => {
+      if (active().renaming) return;
+      if (e.metaKey || e.ctrlKey) {
+        if (active().selected.has(p)) active().selected.delete(p); else active().selected.add(p);
+        active().anchor = p;
+      } else if (e.shiftKey && active().anchor) {
+        const idxA = arr.findIndex(x => x.path === active().anchor);
+        const idxB = arr.findIndex(x => x.path === p);
+        if (idxA >= 0 && idxB >= 0) {
+          active().selected.clear();
+          for (let i = Math.min(idxA, idxB); i <= Math.max(idxA, idxB); i++) active().selected.add(arr[i].path);
+        }
+      } else {
+        active().selected.clear();
+        active().selected.add(p);
+        active().anchor = p;
+      }
+      updateSelectionUI();
+      updateStatus(arr.length);
+      updatePreview();
+    };
+    row.ondblclick = () => {
+      const it = arr.find(x => x.path === p);
+      if (!it) return;
+      if (it.isDir) navigateTo(it.path);
+      else API.openPath(it.path);
+    };
+    row.oncontextmenu = (e) => {
+      e.preventDefault();
+      if (!active().selected.has(p)) {
+        active().selected.clear(); active().selected.add(p); active().anchor = p;
+        updateSelectionUI();
+      }
+      showItemContextMenu(e.clientX, e.clientY);
+    };
+  });
+  container.oncontextmenu = (e) => {
+    if (e.target.closest('[data-path]')) return;
+    e.preventDefault();
+    showBackgroundContextMenu(e.clientX, e.clientY);
+  };
+  container.onclick = (e) => {
+    if (!e.target.closest('[data-path]')) {
+      active().selected.clear(); updateSelectionUI(); updateStatus(arr.length); updatePreview();
+    }
+  };
+}
+
+function updateSelectionUI() {
+  const sel = active().selected;
+  $$('#contentBody [data-path]').forEach(el => el.classList.toggle('selected', sel.has(el.dataset.path)));
+  const count = sel.size;
+  $('#editGroup').querySelectorAll('.cmd-btn').forEach(b => {
+    const cmd = b.dataset.cmd;
+    if (cmd === 'paste') b.disabled = !state.clipboard;
+    else b.disabled = count === 0;
+  });
+}
+
+function updateStatus(total) {
+  const sel = active()?.selected?.size || 0;
+  $('#statusLeft').textContent = sel ? `已选择 ${sel} 个项目` : `${total != null ? total : active()?.items?.length || 0} 个项目`;
+}
+
+/* ============================================================
+   Home page
+   ============================================================ */
+async function renderHome() {
+  const body = $('#contentBody');
+  const quick = [
+    { name: '桌面', path: `${state.home}/Desktop` },
+    { name: '文档', path: `${state.home}/Documents` },
+    { name: '下载', path: `${state.home}/Downloads` },
+    { name: '图片', path: `${state.home}/Pictures` },
+    { name: '音乐', path: `${state.home}/Music` },
+    { name: '视频', path: `${state.home}/Videos` },
+  ];
+  let quickHTML = quick.map(q => `
+    <div class="quick-card" data-path="${esc(q.path)}">
+      <span class="item-icon">${iconSVG('folder', 28)}</span>
+      <span class="qc-meta"><span class="qc-name">${q.name}</span><span class="qc-path">${esc(q.path)}</span></span>
+    </div>`).join('');
+  body.innerHTML = `
+    <div class="home-section-title">快捷访问</div>
+    <div class="quick-grid">${quickHTML}</div>
+    <div class="home-section-title">最近的文件</div>
+    <div class="recent-table" id="recentTable"><div class="empty-state" style="min-height:120px"><div class="es-sub">暂无最近文件</div></div></div>
+  `;
+  $$('.quick-card', body).forEach(c => {
+    c.onclick = () => navigateTo(c.dataset.path);
+    c.oncontextmenu = (e) => { e.preventDefault(); showQuickContextMenu(e.clientX, e.clientY, c.dataset.path); };
+  });
+  updateStatus(0);
+}
+
+/* ============================================================
+   Gallery — images in current folder and subfolders
+   ============================================================ */
+async function renderGallery(items) {
+  const body = $('#contentBody');
+  const imgs = (items || []).filter(it => /\.(png|jpe?g|gif|webp|heic|bmp)$/i.test(it.name));
+  if (!imgs.length) {
+    body.innerHTML = `<div class="empty-state">${iconSVG('img', 56)}<div class="es-title">此文件夹中没有图片</div></div>`;
+    return;
+  }
+  body.innerHTML = `<div class="gallery-grid">${imgs.map(it => `
+    <div class="gallery-card" data-path="${esc(it.path)}">
+      <img class="thumb" src="${'file://' + encodeURI(it.path)}" onerror="this.style.display='none'" />
+      <div class="g-name">${esc(it.name)}</div>
+    </div>`).join('')}</div>`;
+  $$('.gallery-card').forEach(c => {
+    c.onclick = () => API.openPath(c.dataset.path);
+  });
+  updateStatus(imgs.length);
+}
+function setGallery() {
+  state.view = 'gallery';
+  navigateTo(active().path, false);
+}
+
+/* ============================================================
+   Network
+   ============================================================ */
+function showConnectDialog(prefill = '') {
+  modal({
+    title: '连接到网络服务器',
+    body: '输入服务器地址，例如 smb://192.168.1.10 或 afp://nas.local',
+    input: true,
+    inputValue: prefill || 'smb://',
+    okText: '连接',
+    hint: '支持 SMB、AFP、NFS 协议，连接时会打开 macOS 的登录对话框。',
+    onOk: async (val) => {
+      const res = await API.netConnect(val);
+      if (!res.ok) { toast(res.error, true); return false; }
+      toast('已发起连接，请在访达中完成登录');
+      setTimeout(() => { if (active()?.path === '__NETWORK__') renderNetwork(); }, 2500);
+      return true;
+    }
+  });
+}
+
+API.onScanProgress((p) => {
+  const btn = $('#netScanBtn');
+  if (btn) btn.textContent = `扫描中 ${p.done}/${p.total}（发现 ${p.found}）`;
+});
+
+function renderHostTable(hosts, label) {
+  const hostsEl = $('#netHosts');
+  if (!hostsEl) return;
+  $('#netHostsCount').textContent = `${hosts.length} 台设备${label ? ` · ${label}` : ''}`;
+  hostsEl.innerHTML = hosts.length
+    ? `<div class="net-table"><div class="net-table-head"><span>IP 地址</span><span>MAC 地址</span><span>状态</span><span>操作</span></div>
+       ${hosts.map(h => `<div class="net-table-row"><span class="nt-name">${esc(h.ip)}</span><span class="nt-mac">${esc(h.mac || '—')}</span><span class="nt-sub">${esc(h.name || '已发现')}</span><span><button class="net-link" data-ip="${esc(h.ip)}">连接共享</button></span></div>`).join('')}</div>`
+    : `<div class="net-empty">ARP 缓存中没有设备，点击「扫描局域网」主动发现。</div>`;
+  $$('.net-link', hostsEl).forEach(b => b.onclick = () => showConnectDialog(`smb://${b.dataset.ip}`));
+}
+
+async function renderNetwork() {
+  const body = $('#contentBody');
+  $('#contentTitle').textContent = '网络';
+  body.innerHTML = `
+    <div class="net-toolbar">
+      <button class="net-action primary" id="netConnectBtn">＋ 连接到服务器…</button>
+      <button class="net-action" id="netScanBtn">⟳ 扫描局域网</button>
+      <span class="net-hint">发现同一网络中的设备与共享文件夹</span>
+    </div>
+    <div class="net-section-title">网络位置 <span class="net-sub" id="netSharesCount">加载中…</span></div>
+    <div id="netShares"></div>
+    <div class="net-section-title">此网络上的设备 <span class="net-sub" id="netHostsCount">加载中…</span></div>
+    <div id="netHosts"></div>
+    <div class="net-section-title">网络连接 <span class="net-sub" id="netIfCount">加载中…</span></div>
+    <div id="netIfaces"></div>
+  `;
+  $('#netConnectBtn').onclick = () => showConnectDialog();
+  $('#netScanBtn').onclick = async () => {
+    const btn = $('#netScanBtn');
+    btn.disabled = true;
+    const res = await API.netScan();
+    btn.disabled = false;
+    btn.textContent = '⟳ 扫描局域网';
+    if (!res.ok) { toast(res.error, true); return; }
+    toast(`扫描完成，发现 ${res.hosts.length} 台设备`);
+    renderHostTable(res.hosts || [], `扫描 ${res.subnet}`);
+  };
+  updateStatus(0);
+
+  // Mounted network shares
+  const sharesRes = await API.netShares();
+  if (active()?.path !== '__NETWORK__') return;
+  const shares = sharesRes.shares || [];
+  $('#netSharesCount').textContent = `${shares.length} 个已连接`;
+  $('#netShares').innerHTML = shares.length
+    ? `<div class="net-share-grid">${shares.map((s, i) => `
+        <div class="net-share-card" data-index="${i}">
+          <span class="net-share-ico">${iconSVG('drive', 30)}</span>
+          <span class="net-share-meta"><span class="ns-name">${esc(s.name)}</span><span class="ns-sub">${esc(s.server)} · ${esc(s.type)}</span><span class="ns-path">${esc(s.local)}</span></span>
+          <button class="net-eject" data-path="${esc(s.local)}" title="断开连接">⏏</button>
+        </div>`).join('')}</div>`
+    : `<div class="net-empty">未连接网络共享。点击「连接到服务器」添加。</div>`;
+  $$('.net-share-card', body).forEach(c => c.onclick = (e) => {
+    if (e.target.closest('.net-eject')) return;
+    navigateTo(shares[Number(c.dataset.index)].local);
+  });
+  $$('.net-eject', body).forEach(b => b.onclick = async (e) => {
+    e.stopPropagation();
+    const p = b.dataset.path;
+    modal({
+      title: '断开网络共享', body: `确定要断开「${esc(p)}」吗？`, okText: '断开',
+      onOk: async () => {
+        const res = await API.netDisconnect(p);
+        if (!res.ok) { toast(res.error, true); return false; }
+        toast('已断开网络共享');
+        renderNetwork();
+        return true;
+      }
+    });
+  });
+
+  // Hosts discovered from the ARP cache
+  const hostsRes = await API.netHosts();
+  if (active()?.path !== '__NETWORK__') return;
+  renderHostTable(hostsRes.hosts || [], '');
+
+  // Local network interfaces
+  const ifRes = await API.netInterfaces();
+  if (active()?.path !== '__NETWORK__') return;
+  const ifs = ifRes.interfaces || [];
+  $('#netIfCount').textContent = `${ifs.length} 个连接`;
+  $('#netIfaces').innerHTML = ifs.length
+    ? `<div class="net-table"><div class="net-table-head"><span>连接</span><span>IP 地址</span><span>子网掩码</span><span>MAC 地址</span></div>
+       ${ifs.map(i => `<div class="net-table-row"><span class="nt-name">${esc(i.name)}</span><span>${esc(i.address)}</span><span class="nt-sub">${esc(i.netmask)}</span><span class="nt-mac">${esc(i.mac)}</span></div>`).join('')}</div>`
+    : `<div class="net-empty">未找到已启用的网络连接。</div>`;
+}
+
+/* ============================================================
+   Preview pane
+   ============================================================ */
+async function updatePreview() {
+  if (!state.previewShown) return;
+  const sel = [...active().selected];
+  const body = $('#previewBody');
+  if (sel.length !== 1) { body.innerHTML = '<div class="preview-empty">选择单个文件以预览</div>'; return; }
+  const p = sel[0];
+  const it = active().items.find(x => x.path === p);
+  const name = it?.name || p.split('/').pop();
+  const info = await API.getStat(p);
+  let head = `<div class="pv-info"><div class="pv-row"><span class="pv-key">名称</span><span>${esc(name)}</span></div>
+    <div class="pv-row"><span class="pv-key">路径</span><span>${esc(p)}</span></div>
+    <div class="pv-row"><span class="pv-key">修改日期</span><span>${formatDate(info.mtime)}</span></div>
+    <div class="pv-row"><span class="pv-key">大小</span><span>${formatSize(info.size)}</span></div></div>`;
+  if (/\.(png|jpe?g|gif|webp|bmp|svg)$/i.test(name)) {
+    body.innerHTML = `<img src="${'file://' + encodeURI(p)}" onerror="this.replaceWith(document.createTextNode('无法预览图片'))" /><div style="height:12px"></div>${head}`;
+  } else if (/\.(txt|md|json|js|ts|css|html|py|log|csv|xml)$/i.test(name)) {
+    const res = await API.readFile(p, 20000);
+    body.innerHTML = `<div class="pv-text">${esc(res.ok ? res.content : '无法读取文件')}</div><div style="height:12px"></div>${head}`;
+  } else {
+    body.innerHTML = `<div style="width:72px;height:72px;margin:20px auto">${iconFor(it || {name}, 72)}</div>${head}`;
+  }
+}
+$('#closePreview').onclick = () => { state.previewShown = false; $('#previewPane').classList.add('hidden'); };
+
+/* ============================================================
+   Context menus
+   ============================================================ */
+function menuHTML(items) {
+  return items.map(m => {
+    if (m.sep) return '<div class="menu-sep"></div>';
+    return `<div class="menu-item" data-action="${m.action}" ${m.data ? `data-val="${esc(m.data)}"` : ''}>
+      <span class="mi-ico">${m.icon || ''}</span><span>${m.label}</span>
+      ${m.shortcut ? `<span class="mi-shortcut">${m.shortcut}</span>` : ''}
+    </div>`;
+  }).join('');
+}
+function placeMenu(menu, x, y) {
+  menu.classList.remove('hidden');
+  const r = menu.getBoundingClientRect();
+  const nx = Math.min(x, window.innerWidth - r.width - 6);
+  const ny = Math.min(y, window.innerHeight - r.height - 6);
+  menu.style.left = Math.max(2, nx) + 'px';
+  menu.style.top = Math.max(2, ny) + 'px';
+}
+function bindMenu(menu, handlers, after) {
+  $$('.menu-item', menu).forEach(el => el.onclick = () => {
+    menu.classList.add('hidden');
+    const h = handlers[el.dataset.action];
+    if (h) h(el.dataset.val);
+    if (after) after();
+  });
+}
+document.addEventListener('click', () => { $('#contextMenu').classList.add('hidden'); $('#dropdown').classList.add('hidden'); });
+
+function showItemContextMenu(x, y) {
+  const count = active().selected.size;
+  const menu = $('#contextMenu');
+  menu.innerHTML = menuHTML([
+    { action: 'open', label: '打开', icon: iconSVG('folder', 16), shortcut: 'Enter' },
+    ...(count === 1 ? [{ action: 'openNewTab', label: '在新标签页中打开', icon: iconSVG('folder', 16) }] : []),
+    { sep: true },
+    { action: 'cut', label: '剪切', shortcut: 'Ctrl+X' },
+    { action: 'copy', label: '复制', shortcut: 'Ctrl+C' },
+    { action: 'paste', label: '粘贴到此处', shortcut: 'Ctrl+V' },
+    { sep: true },
+    { action: 'rename', label: '重命名', shortcut: 'F2' },
+    { action: 'delete', label: '删除', shortcut: 'Delete' },
+    { sep: true },
+    { action: 'reveal', label: '在访达中显示' },
+    { action: 'properties', label: '属性' },
+  ]);
+  placeMenu(menu, x, y);
+  bindMenu(menu, {
+    open: () => { const p = [...active().selected][0]; const it = active().items.find(i => i.path === p); it?.isDir ? navigateTo(p) : API.openPath(p); },
+    openNewTab: () => { const p = [...active().selected][0]; const it = active().items.find(i => i.path === p); if (it?.isDir) newTab(p); else API.openPath(p); },
+    cut: () => setClipboard('cut'),
+    copy: () => setClipboard('copy'),
+    paste: () => pasteInto(active().path),
+    rename: () => startRename(),
+    delete: () => deleteSelected(),
+    reveal: () => API.revealInFinder([...active().selected][0]),
+    properties: () => showProperties([...active().selected][0]),
+  });
+}
+function showBackgroundContextMenu(x, y) {
+  const menu = $('#contextMenu');
+  menu.innerHTML = menuHTML([
+    { action: 'newFolder', label: '新建文件夹', icon: iconSVG('folder', 16), shortcut: 'Ctrl+Shift+N' },
+    { action: 'newFile', label: '新建文本文档' },
+    { sep: true },
+    { action: 'paste', label: '粘贴', shortcut: 'Ctrl+V' },
+    { sep: true },
+    { action: 'selectAll', label: '全选', shortcut: 'Ctrl+A' },
+    { action: 'refresh', label: '刷新', shortcut: 'F5' },
+    { sep: true },
+    { action: 'properties', label: '属性' },
+  ]);
+  placeMenu(menu, x, y);
+  bindMenu(menu, {
+    newFolder: () => createNew('folder'),
+    newFile: () => createNew('file'),
+    paste: () => pasteInto(active().path),
+    selectAll: () => { active().items.forEach(i => active().selected.add(i.path)); updateSelectionUI(); updateStatus(); },
+    refresh,
+    properties: () => showFolderProperties(),
+  });
+}
+function showQuickContextMenu(x, y, p) {
+  const menu = $('#contextMenu');
+  menu.innerHTML = menuHTML([
+    { action: 'open', label: '打开' },
+    { action: 'reveal', label: '在访达中显示' },
+  ]);
+  placeMenu(menu, x, y);
+  bindMenu(menu, { open: () => navigateTo(p), reveal: () => API.revealInFinder(p) });
+}
+
+/* ============================================================
+   File operations
+   ============================================================ */
+function setClipboard(mode) {
+  const sources = [...active().selected];
+  if (!sources.length) return;
+  state.clipboard = { mode, sources };
+  updateSelectionUI();
+  toast(`${mode === 'cut' ? '已剪切' : '已复制'} ${sources.length} 个项目`);
+}
+function updateTransferUI(p) {
+  const sz = (n) => (n && n > 0) ? formatSize(n) : '0 B';
+  const pct = p.totalBytes > 0 ? Math.min(100, (p.bytes / p.totalBytes) * 100) : 0;
+  $('#transferFill').style.width = pct.toFixed(1) + '%';
+  $('#transferCurrent').textContent = p.currentFile || '正在准备…';
+  $('#transferFiles').textContent = `${p.files} / ${p.totalFiles} 个项目`;
+  $('#transferBytes').textContent = `${sz(p.bytes)} / ${sz(p.totalBytes)}`;
+  $('#transferSpeed').textContent = `速度：${sz(p.speed)}/秒`;
+  const remain = Math.max(0, p.totalBytes - p.bytes);
+  $('#transferEta').textContent = `剩余时间：${formatEta(remain / Math.max(1, p.speed))}`;
+}
+
+API.onProgress((p) => {
+  if (!currentJob || p.jobId !== currentJob.id) return;
+  updateTransferUI(p);
+});
+
+async function pasteInto(destDir) {
+  if (!state.clipboard) return;
+  const { mode, sources } = state.clipboard;
+  const job = await API.newJob();
+  currentJob = { id: job.jobId, cancelled: false };
+  $('#transferTitle').textContent = mode === 'cut' ? '正在移动' : '正在复制';
+  $('#transferIcon').innerHTML = iconSVG('folder', 30);
+  $('#transferCancel').disabled = false;
+  $('#transferCancel').textContent = '取消';
+  updateTransferUI({ bytes: 0, totalBytes: 0, files: 0, totalFiles: 0, speed: 0, currentFile: '正在准备…' });
+  $('#transferBackdrop').classList.remove('hidden');
+
+  const res = mode === 'cut'
+    ? await API.moveItems(sources, destDir, currentJob.id)
+    : await API.copyItems(sources, destDir, currentJob.id);
+
+  $('#transferBackdrop').classList.add('hidden');
+  currentJob = null;
+  if (!res.ok) {
+    if (res.cancelled) { toast('已取消操作'); refresh(); }
+    else toast(res.error || '操作失败', true);
+    return;
+  }
+  if (mode === 'cut') state.clipboard = null;
+  updateSelectionUI();
+  toast(`${mode === 'cut' ? '移动' : '复制'}完成`);
+  refresh();
+}
+
+$('#transferCancel').onclick = async () => {
+  if (!currentJob) return;
+  currentJob.cancelled = true;
+  $('#transferCancel').disabled = true;
+  $('#transferCancel').textContent = '正在取消…';
+  $('#transferCurrent').textContent = '正在取消操作…';
+  await API.cancelJob(currentJob.id);
+};
+
+function createNew(type) {
+  modal({
+    title: type === 'folder' ? '新建文件夹' : '新建文本文档',
+    body: type === 'folder' ? '输入文件夹名称：' : '输入文件名称：',
+    input: true, inputValue: type === 'folder' ? '新建文件夹' : '新建文本文档.txt',
+    okText: '创建',
+    onOk: async (name) => {
+      if (!name || !name.trim()) return false;
+      const res = type === 'folder'
+        ? await API.mkdir(active().path, name.trim())
+        : await API.createFile(active().path, name.trim());
+      if (!res.ok) { toast(res.error, true); return false; }
+      refresh();
+      return true;
+    }
+  });
+}
+function startRename() {
+  const sel = [...active().selected];
+  if (sel.length !== 1) return;
+  const p = sel[0];
+  active().renaming = p;
+  const row = $(`#contentBody [data-path="${CSS.escape(p)}"]`);
+  if (!row) return;
+  const labelEl = row.classList.contains('grid-item') ? row.querySelector('.grid-label') : (row.querySelector('.cell.name span:last-child') || row.querySelector('span:last-child') || row);
+  const old = labelEl.textContent;
+  labelEl.innerHTML = `<input class="rename-input" value="${esc(old)}" />`;
+  const inp = labelEl.querySelector('input');
+  inp.focus(); inp.select();
+  const done = async (save) => {
+    active().renaming = null;
+    if (save && inp.value.trim() && inp.value.trim() !== old) {
+      const res = await API.rename(p, inp.value.trim());
+      if (!res.ok) toast(res.error, true);
+      refresh();
+    } else renderContent();
+  };
+  inp.onkeydown = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); done(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); done(false); }
+  };
+  inp.onblur = () => { if (active().renaming) done(true); };
+}
+async function deleteSelected() {
+  const paths = [...active().selected];
+  if (!paths.length) return;
+  modal({
+    title: '删除项目',
+    body: `确定要将 ${paths.length} 个项目移动到废纸篓吗？`,
+    okText: '删除',
+    onOk: async () => {
+      const res = await API.trashItems(paths);
+      if (!res.ok) { toast(res.error, true); return false; }
+      toast(`已将 ${paths.length} 个项目移到废纸篓`);
+      refresh();
+      return true;
+    }
+  });
+}
+async function showProperties(p) {
+  if (!p) return;
+  const it = active().items.find(x => x.path === p);
+  const stat = await API.getStat(p);
+  const name = it?.name || p.split('/').pop();
+  modal({
+    title: '属性',
+    body: `<div style="display:flex;gap:14px;align-items:center"><div style="width:48px;height:48px">${iconFor(it || {name}, 48)}</div><div><strong>${esc(name)}</strong><br><span style="font-size:11px">${it?.kind || '文件'}</span></div></div>
+      <div style="margin-top:14px;line-height:1.9">
+      <div>位置：${esc(p.split('/').slice(0,-1).join('/'))}</div>
+      <div>大小：${formatSize(stat.size)}</div>
+      <div>修改日期：${formatDate(stat.mtime)}</div>
+      <div>类型：${esc(it?.kind || '文件')}</div></div>`,
+    cancelText: '关闭', okText: '确定', onOk: () => {}
+  });
+}
+async function showFolderProperties() {
+  const p = active().path;
+  modal({
+    title: '文件夹属性',
+    body: `<div><strong>${esc(p.split('/').pop())}</strong></div><div style="margin-top:12px">位置：${esc(p.split('/').slice(0,-1).join('/'))}<br><br>此文件夹包含 ${active().items.length} 个项目。</div>`,
+    cancelText: '关闭', okText: '确定', onOk: () => {}
+  });
+}
+
+/* ============================================================
+   Command bar & dropdowns
+   ============================================================ */
+$('#newBtn').onclick = (e) => {
+  const menu = $('#dropdown');
+  const r = e.currentTarget.getBoundingClientRect();
+  menu.innerHTML = menuHTML([
+    { action: 'newFolder', label: '文件夹', icon: iconSVG('folder', 16) },
+    { action: 'newFile', label: '文本文档', icon: iconSVG('txt', 16) },
+    { sep: true },
+    { action: 'pickFolder', label: '从位置新建…' },
+  ]);
+  placeMenu(menu, r.left, r.bottom + 2);
+  bindMenu(menu, {
+    newFolder: () => createNew('folder'),
+    newFile: () => createNew('file'),
+    pickFolder: async () => { const res = await API.pickFolder(); if (res.ok) navigateTo(res.path); },
+  });
+  e.stopPropagation();
+};
+
+$('#editGroup').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-cmd]');
+  if (!btn) return;
+  const cmd = btn.dataset.cmd;
+  if (cmd === 'cut') setClipboard('cut');
+  else if (cmd === 'copy') setClipboard('copy');
+  else if (cmd === 'paste') pasteInto(active().path);
+  else if (cmd === 'rename') startRename();
+  else if (cmd === 'delete') deleteSelected();
+});
+
+$('#viewGroup').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-cmd]');
+  if (!btn) return;
+  const menu = $('#dropdown');
+  const r = btn.getBoundingClientRect();
+  if (btn.dataset.cmd === 'view') {
+    const opts = [
+      { key: 'details', label: '详细信息', ico: '☰' },
+      { key: 'grid', label: '大图标', ico: '▦' },
+      { key: 'list', label: '列表', ico: '☷' },
+      { key: 'tiles', label: '平铺', ico: '▤' },
+      { key: 'gallery', label: '图库', ico: '🖼' },
+    ];
+    menu.innerHTML = opts.map(o => `<div class="menu-item" data-action="setview" data-val="${o.key}"><span class="mi-ico">${o.ico}</span><span>${o.label}</span>${state.view === o.key ? '<span class="mi-shortcut">✓</span>' : ''}</div>`).join('');
+    placeMenu(menu, r.left, r.bottom + 2);
+    bindMenu(menu, { setview: (key) => {
+      if (key === 'gallery') setGallery();
+      else { state.view = key; renderContent(); }
+    }});
+  } else {
+    const opts = [
+      { key: 'name', label: '名称' }, { key: 'mtime', label: '修改日期' },
+      { key: 'kind', label: '类型' }, { key: 'size', label: '大小' },
+    ];
+    menu.innerHTML = `<div class="menu-item" data-action="sortdir"><span class="mi-ico">↕</span><span>${state.sort.dir === 'asc' ? '升序' : '降序'}</span></div><div class="menu-sep"></div>` +
+      opts.map(o => `<div class="menu-item" data-action="setSort" data-val="${o.key}"><span class="mi-ico">${state.sort.key === o.key ? '✓' : ''}</span><span>${o.label}</span></div>`).join('');
+    placeMenu(menu, r.left, r.bottom + 2);
+    bindMenu(menu, {
+      sortdir: () => { state.sort.dir = state.sort.dir === 'asc' ? 'desc' : 'asc'; renderContent(); },
+      setSort: (k) => { state.sort.key = k; renderContent(); },
+    });
+  }
+  e.stopPropagation();
+});
+
+$('#toggleNavBtn').onclick = () => {
+  state.navCollapsed = !state.navCollapsed;
+  $('#navpane').classList.toggle('collapsed', state.navCollapsed);
+};
+$('#viewStatusBtn').onclick = (e) => {
+  const btn = $('#viewStatusBtn');
+  const views = ['details','grid','list','tiles'];
+  const idx = views.indexOf(state.view);
+  state.view = views[(idx + 1) % views.length];
+  if (state.view === 'gallery') state.view = 'details';
+  renderContent();
+};
+
+/* ============================================================
+   Navigation pane
+   ============================================================ */
+async function initNav() {
+  const home = await API.getHome();
+  state.home = home.path;
+  $$('[data-path^="__HOME__"]').forEach(b => {
+    b.dataset.path = b.dataset.path.replace('__HOME__', state.home);
+  });
+  const vols = await API.getVolumes();
+  const drives = $('#navDrives');
+  drives.innerHTML = vols.paths.map((p, i) => {
+    const label = p === '/' ? 'Macintosh HD' : (p.split('/').pop() || p);
+    return `<button class="nav-item" data-path="${esc(p)}"><span class="nav-ico">${iconSVG('drive', 18)}</span>${esc(label)}${i === 0 ? ' (Macintosh HD)' : ''}</button>`;
+  }).join('');
+  bindNavItems();
+  newTab(state.home);
+}
+function bindNavItems() {
+  $$('.nav-item[data-path]').forEach(b => b.onclick = () => navigateTo(b.dataset.path));
+  $$('.nav-item[data-nav]').forEach(b => b.onclick = () => {
+    const n = b.dataset.nav;
+    if (n === 'home') navigateTo(state.home);
+    else if (n === 'gallery') setGallery();
+    else if (n === 'quick') navigateTo(state.home);
+    else if (n === 'network') navigateTo('__NETWORK__');
+  });
+}
+function updateNavSelection() {
+  const p = active()?.path;
+  $$('.nav-item').forEach(b => {
+    b.classList.toggle('active', b.dataset.path === p
+      || (p === state.home && b.dataset.nav === 'home')
+      || (p === '__NETWORK__' && b.dataset.nav === 'network'));
+  });
+}
+
+/* ============================================================
+   Keyboard shortcuts
+   ============================================================ */
+document.addEventListener('keydown', (e) => {
+  const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName);
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === 't') { e.preventDefault(); newTab(state.home); }
+  else if (mod && e.key.toLowerCase() === 'w') { e.preventDefault(); closeTab(state.activeTab); }
+  else if (mod && e.key.toLowerCase() === 'c' && !typing) { e.preventDefault(); setClipboard('copy'); }
+  else if (mod && e.key.toLowerCase() === 'x' && !typing) { e.preventDefault(); setClipboard('cut'); }
+  else if (mod && e.key.toLowerCase() === 'v' && !typing) { e.preventDefault(); pasteInto(active().path); }
+  else if (mod && e.key.toLowerCase() === 'a' && !typing) { e.preventDefault(); active().items.forEach(i => active().selected.add(i.path)); updateSelectionUI(); updateStatus(); }
+  else if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); $('#searchInput').focus(); }
+  else if (mod && e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); createNew('folder'); }
+  else if (e.key === 'F2') { e.preventDefault(); startRename(); }
+  else if (e.key === 'F5') { e.preventDefault(); refresh(); }
+  else if (e.key === 'Delete' || (mod && e.key === 'Backspace')) { e.preventDefault(); deleteSelected(); }
+  else if (e.key === 'Enter' && !typing) {
+    const sel = [...active().selected];
+    if (sel.length === 1) { const it = active().items.find(i => i.path === sel[0]); it?.isDir ? navigateTo(sel[0]) : API.openPath(sel[0]); }
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (typing) return;
+    e.preventDefault();
+    const arr = sortedItems(active().items || []);
+    if (!arr.length) return;
+    const sel = [...active().selected];
+    let idx = sel.length ? arr.findIndex(x => x.path === sel[sel.length - 1]) : -1;
+    idx = e.key === 'ArrowDown' ? Math.min(arr.length - 1, idx + 1) : Math.max(0, idx - 1);
+    active().selected.clear(); active().selected.add(arr[idx].path); active().anchor = arr[idx].path;
+    updateSelectionUI(); updateStatus(); updatePreview();
+    const row = $(`#contentBody [data-path="${CSS.escape(arr[idx].path)}"]`);
+    row?.scrollIntoView({ block: 'nearest' });
+  } else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); goBack(); }
+  else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); goForward(); }
+  else if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); goUp(); }
+  else if (e.key === 'Escape' && !typing) { active().selected.clear(); updateSelectionUI(); updateStatus(); }
+});
+
+/* ============================================================
+   Window controls
+   ============================================================ */
+$('#minBtn').onclick = () => API.winMinimize();
+$('#maxBtn').onclick = () => API.winMaximize();
+$('#fullBtn').onclick = () => API.winToggleFullscreen();
+$('#closeBtn').onclick = () => API.winClose();
+
+function setMaxIcon(maximized) {
+  $('#maxBtn').title = maximized ? '还原' : '最大化';
+  $('#maxBtn').querySelector('.wc-max').classList.toggle('hidden', maximized);
+  $('#maxBtn').querySelector('.wc-restore').classList.toggle('hidden', !maximized);
+}
+API.onMaximizeChange((d) => setMaxIcon(d.maximized));
+
+/* ============================================================
+   Init
+   ============================================================ */
+initNav();

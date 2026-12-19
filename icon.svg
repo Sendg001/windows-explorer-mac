@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="folderBack" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFD34E"/>
+      <stop offset="1" stop-color="#F0A500"/>
+    </linearGradient>
+    <linearGradient id="folderFront" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFE06B"/>
+      <stop offset="0.45" stop-color="#FFC823"/>
+      <stop offset="1" stop-color="#F2A000"/>
+    </linearGradient>
+    <linearGradient id="ribbon" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5EC8FB"/>
+      <stop offset="0.45" stop-color="#2196F3"/>
+      <stop offset="1" stop-color="#1257B8"/>
+    </linearGradient>
+  </defs>
+  <!-- folder back / tab -->
+  <path d="M96 236 h306 l58 66 h468 a40 40 0 0 1 40 40 v470 a40 40 0 0 1 -40 40 h-832 a40 40 0 0 1 -40 -40 v-532 a40 40 0 0 1 40 -44 z" fill="url(#folderBack)"/>
+  <!-- folder front -->
+  <path d="M96 350 h832 a34 34 0 0 1 34 34 v428 a34 34 0 0 1 -34 34 h-832 a34 34 0 0 1 -34 -34 v-428 a34 34 0 0 1 34 -34 z" fill="url(#folderFront)"/>
+  <!-- blue ribbon -->
+  <path d="M132 556 Q512 688 892 556 L892 692 Q512 824 132 692 Z" fill="url(#ribbon)"/>
+</svg>

@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+
+# Generated icon intermediate dirs
+build-iconset/
+AppIcon.iconset/
+
+# WorkBuddy / editor metadata
+icon.miora
+.workbuddy/
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+*.log
+
+# OS / temp
+Thumbs.db
+*.tmp
+*.bak
