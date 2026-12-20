@@ -33,6 +33,13 @@ contextBridge.exposeInMainWorld('explorerAPI', {
   netConnect: (address) => ipcRenderer.invoke('net:connect', address),
   netDisconnect: (localPath) => ipcRenderer.invoke('net:disconnect', localPath),
 
+  // shell extras
+  copyToClipboard: (text) => ipcRenderer.invoke('fs:copyToClipboard', text),
+  openTerminal: (folder) => ipcRenderer.invoke('fs:openTerminal', folder),
+  openWith: (targetPath, appName) => ipcRenderer.invoke('fs:openWith', targetPath, appName),
+  listApps: () => ipcRenderer.invoke('fs:listApps'),
+  compress: (sources, destZip) => ipcRenderer.invoke('fs:compress', sources, destZip),
+
   // dialogs
   pickFolder: () => ipcRenderer.invoke('dialog:pickFolder'),
 

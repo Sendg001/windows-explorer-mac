@@ -7,7 +7,7 @@
 [![Electron](https://img.shields.io/badge/Electron-33-0476B4?logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20(Apple%20Silicon)-blue?logo=apple&logoColor=white)](https://www.apple.com/macos/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.1.0-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.2.0-orange)](CHANGELOG.md)
 
 [English](#english) · [简体中文](#简体中文)
 
@@ -29,8 +29,8 @@
 - 面包屑地址栏，可直接点击跳转或输入路径
 - 左侧导航窗格：主页、图库、快捷访问、此电脑、网络
 - 五种视图：详细信息、大图标、列表、平铺、图库
-- 详细信息视图的列标题可**拖拽左右重排**，点击排序
-- 预览窗格、右键菜单、状态栏、浅色/深色主题
+- 详细信息视图的列标题可**拖拽左右重排**，**拖动列头右边缘可调整列宽**（自动记住宽度），点击排序
+- 预览窗格、状态栏、浅色/深色主题
 - 精细的 Fluent 风格窗口控制按钮：最小化、最大化/还原、全屏、关闭
 
 **文件操作**
@@ -38,6 +38,12 @@
 - 新建文件夹/文件、重命名、删除到废纸篓、在系统默认程序打开、在访达中显示、属性
 - **复制/剪切进度对话框**：实时显示已传输大小、总大小、速度、剩余时间，支持**随时取消**
 - 多选（Ctrl/⌘、Shift、全选）、键盘快捷键
+
+**Windows 风格右键菜单**
+- 文件/文件夹：打开、在新标签页中打开、在终端中打开、剪切、复制、**复制为路径名**、粘贴、重命名、删除、**固定到快速访问**、**压缩为 ZIP**、在访达中显示、属性
+- 空白处：新建文件夹/文档、粘贴、在终端中打开、复制文件夹路径、全选、刷新、属性
+- 「用其他应用打开…」会从本机已安装的应用中任选一个打开
+- 固定的文件夹会置顶显示在主页「快捷访问」中，可随时取消固定
 
 **真正的网络功能**
 - 网卡信息（IP / 子网掩码 / MAC）
@@ -82,7 +88,7 @@ npm start
 npm run build
 
 # 产物位于 dist/ 目录，例如：
-# dist/文件资源管理器-1.1.0-arm64.dmg
+# dist/文件资源管理器-1.2.0-arm64.dmg
 ```
 
 > ⚠️ 应用未做 Apple 开发者签名。首次打开时 macOS 可能提示"无法验证开发者"，请在「系统设置 → 隐私与安全性」点击"仍要打开"，或右键应用选择"打开"。
@@ -94,6 +100,7 @@ npm run build
 | `⌘/Ctrl + T` | 新建标签页 |
 | `⌘/Ctrl + W` | 关闭标签页 |
 | `⌘/Ctrl + C` / `X` / `V` | 复制 / 剪切 / 粘贴 |
+| `⌥ + ⌘ + C` | 复制选中项路径到剪贴板 |
 | `⌘/Ctrl + A` | 全选 |
 | `⌘/Ctrl + F` | 搜索 |
 | `⌘/Ctrl + Shift + N` | 新建文件夹 |
@@ -149,7 +156,7 @@ windows-explorer-mac/
 
 A **Windows 11-style File Explorer** built from scratch for macOS. Powered by Electron with vanilla HTML/CSS/JavaScript — no UI framework required.
 
-**Features:** tabs, command bar, breadcrumb address bar, navigation pane, 5 view modes, draggable/reorderable columns, preview pane, copy/move progress with speed and cancel, real network discovery (SMB/AFP connect, LAN scan), keyboard shortcuts, light/dark themes.
+**Features:** tabs, command bar, breadcrumb address bar, navigation pane, 5 view modes, draggable/reorderable columns with resizable widths (persisted), Windows-style context menus (copy as path, open in terminal, compress to ZIP, pin to Quick Access, open with), preview pane, copy/move progress with speed and cancel, real network discovery (SMB/AFP connect, LAN scan), keyboard shortcuts, light/dark themes.
 
 ```bash
 git clone https://github.com/Sendg001/windows-explorer-mac.git

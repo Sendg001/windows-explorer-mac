@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, nativeImage, clipboard } = require('electron');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
@@ -405,6 +405,79 @@ ipcMain.handle('fs:basename', (_e, p) => ({ ok: true, name: path.basename(p) }))
 ipcMain.handle('dialog:pickFolder', async () => {
   const res = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] });
   return { ok: !res.canceled, path: res.filePaths[0] };
+});
+
+/* ----------------------------- shell extras ----------------------------- */
+// Copy paths to the system clipboard (Windows: "Copy as path")
+ipcMain.handle('fs:copyToClipboard', (_e, text) => {
+  try { clipboard.writeText(String(text || '')); return { ok: true }; }
+  catch (err) { return { ok: false, error: err.message }; }
+});
+
+// Open a terminal with the working directory set to the given folder
+ipcMain.handle('fs:openTerminal', async (_e, folder) => {
+  try {
+    let dir = folder;
+    const st = await fsp.stat(folder).catch(() => null);
+    if (!st || !st.isDirectory()) dir = path.dirname(folder);
+    const term = process.env.TERM_PROGRAM || '';
+    if (/iterm/i.test(term)) {
+      execFile('/usr/bin/open', ['-a', 'iTerm', dir]);
+    } else {
+      execFile('/usr/bin/open', ['-a', 'Terminal', dir]);
+    }
+    return { ok: true };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+
+// Open a file with a specific application by bundle id or name
+ipcMain.handle('fs:openWith', async (_e, targetPath, appName) => {
+  try {
+    if (!appName) return shell.openPath(targetPath).then(err => err ? { ok: false, error: err } : { ok: true });
+    const r = await new Promise((resolve) => {
+      execFile('/usr/bin/open', ['-a', appName, targetPath], { timeout: 6000 }, (err, so, se) => resolve({ ok: !err, err, se }));
+    });
+    return r.ok ? { ok: true } : { ok: false, error: String(r.se || (r.err && r.err.message) || '无法打开') };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+
+// List applications that can open files (for the "Open with" submenu)
+ipcMain.handle('fs:listApps', async () => {
+  const seen = new Set();
+  const apps = [];
+  const dirs = ['/Applications', path.join(os.homedir(), 'Applications'), '/System/Applications'];
+  for (const d of dirs) {
+    let entries = [];
+    try { entries = await fsp.readdir(d); } catch (_) { continue; }
+    for (const name of entries) {
+      if (!name.endsWith('.app')) continue;
+      const label = name.replace(/\.app$/, '');
+      if (seen.has(label)) continue;
+      seen.add(label);
+      apps.push(label);
+    }
+  }
+  apps.sort((a, b) => a.localeCompare(b, 'zh'));
+  return { ok: true, apps: apps.slice(0, 120) };
+});
+
+// Compress files/folders into a ZIP archive using ditto (macOS native)
+ipcMain.handle('fs:compress', async (_e, sources, destZip) => {
+  try {
+    if (!sources.length) return { ok: false, error: '没有可压缩的项目' };
+    const args = ['-c', '-k', '--sequesterRsrc', '--keepParent'];
+    if (sources.length === 1) {
+      args.push(sources[0], destZip);
+    } else {
+      // ditto can archive multiple items into a zip by adding them sequentially
+      args.push(...sources, destZip);
+    }
+    const r = await new Promise((resolve) => {
+      execFile('/usr/bin/ditto', args, { timeout: 300000, maxBuffer: 8 * 1024 * 1024 }, (err, so, se) => resolve({ ok: !err, se }));
+    });
+    if (!r.ok) return { ok: false, error: String(r.se || '压缩失败') };
+    return { ok: true, path: destZip };
+  } catch (err) { return { ok: false, error: err.message }; }
 });
 
 /* ----------------------------- network ----------------------------- */

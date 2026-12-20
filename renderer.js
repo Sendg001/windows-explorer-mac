@@ -6,6 +6,25 @@ const $ = (sel, scope = document) => scope.querySelector(sel);
 const $$ = (sel, scope = document) => Array.from(scope.querySelectorAll(sel));
 
 /* ---------------- State ---------------- */
+const DEFAULT_COL_WIDTHS = { name: 300, mtime: 170, kind: 150, size: 100 };
+function loadColumnWidths() {
+  try {
+    const raw = localStorage.getItem('explorer.columnWidths');
+    if (raw) return { ...DEFAULT_COL_WIDTHS, ...JSON.parse(raw) };
+  } catch (_) {}
+  return { ...DEFAULT_COL_WIDTHS };
+}
+function saveColumnWidths() {
+  try { localStorage.setItem('explorer.columnWidths', JSON.stringify(state.columnWidths)); } catch (_) {}
+}
+function loadQuickPins() {
+  try { const raw = localStorage.getItem('explorer.quickPins'); if (raw) return JSON.parse(raw) || []; } catch (_) {}
+  return [];
+}
+function saveQuickPins() {
+  try { localStorage.setItem('explorer.quickPins', JSON.stringify(state.quickPins)); } catch (_) {}
+}
+
 const state = {
   home: '/Users/senzeng',
   tabs: [],
@@ -17,6 +36,8 @@ const state = {
   sort: { key: 'name', dir: 'asc' },
   view: 'details', // details | grid | list | tiles
   columnOrder: ['name', 'mtime', 'kind', 'size'],
+  columnWidths: loadColumnWidths(),
+  quickPins: loadQuickPins(),
   iconCache: new Map(),
 };
 
@@ -338,12 +359,17 @@ function renderContent() {
 }
 
 const COL_DEFS = {
-  name:  { label: '名称',     width: 'minmax(220px, 2fr)' },
-  mtime: { label: '修改日期', width: '170px' },
-  kind:  { label: '类型',     width: '150px' },
-  size:  { label: '大小',     width: '100px' },
+  name:  { label: '名称' },
+  mtime: { label: '修改日期' },
+  kind:  { label: '类型' },
+  size:  { label: '大小' },
 };
 let lastColumnDrag = 0;
+let columnResize = null; // { key, startX, startWidth }
+
+function gridTemplate() {
+  return state.columnOrder.filter(k => COL_DEFS[k]).map(k => `${state.columnWidths[k]}px`).join(' ');
+}
 
 function cellHTML(it, key) {
   if (key === 'name') return `<div class="cell name"><span class="item-icon">${iconFor(it, 20)}</span><span>${esc(it.name)}</span></div>`;
@@ -392,6 +418,49 @@ function bindColumnDrag(container, rawItems) {
   });
 }
 
+function bindColumnResize(container, rawItems) {
+  const handles = $$('.dv-header .col-resize', container);
+  handles.forEach(h => {
+    h.onmousedown = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      columnResize = { key: h.dataset.resize, startX: e.clientX, startWidth: state.columnWidths[h.dataset.resize] };
+      document.body.classList.add('col-resizing');
+      h.classList.add('active');
+    };
+  });
+}
+
+let resizeFrame = 0;
+document.addEventListener('mousemove', (e) => {
+  if (!columnResize) return;
+  const delta = e.clientX - columnResize.startX;
+  const next = Math.max(60, columnResize.startWidth + delta);
+  state.columnWidths[columnResize.key] = next;
+  if (!resizeFrame) {
+    resizeFrame = requestAnimationFrame(() => {
+      resizeFrame = 0;
+      if (!columnResize) return;
+      const grid = gridTemplate();
+      const header = $('.dv-header');
+      if (header) header.style.gridTemplateColumns = grid;
+      $$('.dv-row').forEach(r => r.style.gridTemplateColumns = grid);
+    });
+  }
+});
+document.addEventListener('mouseup', () => {
+  if (!columnResize) return;
+  columnResize = null;
+  document.body.classList.remove('col-resizing');
+  $$('.col-resize.active').forEach(h => h.classList.remove('active'));
+  // Force a final sync in case the rAF throttled frame never ran (e.g. hidden window)
+  const grid = gridTemplate();
+  const header = $('.dv-header');
+  if (header) header.style.gridTemplateColumns = grid;
+  $$('.dv-row').forEach(r => r.style.gridTemplateColumns = grid);
+  saveColumnWidths();
+});
+
 function renderItems(items) {
   const body = $('#contentBody');
   const arr = sortedItems(items || []);
@@ -402,10 +471,10 @@ function renderItems(items) {
   }
   if (state.view === 'details') {
     const order = state.columnOrder.filter(k => COL_DEFS[k]);
-    const gridCols = order.map(k => COL_DEFS[k].width).join(' ');
-    let html = `<div class="dv-header" style="grid-template-columns:${gridCols}">${order.map(k => {
+    const gridCols = gridTemplate();
+    let html = `<div class="dv-header" style="grid-template-columns:${gridCols}">${order.map((k, i) => {
       const s = state.sort.key === k ? `<span class="sort-indicator">${state.sort.dir === 'asc' ? '▲' : '▼'}</span>` : '';
-      return `<div class="col ${state.sort.key === k ? 'sorted' : ''}" data-sort="${k}" draggable="true" title="拖动可调整列顺序">${COL_DEFS[k].label}${s}</div>`;
+      return `<div class="col ${state.sort.key === k ? 'sorted' : ''}" data-sort="${k}" draggable="true" title="拖动表头可调整列顺序，拖动右边缘可调整宽度"><span class="col-label">${COL_DEFS[k].label}${s}</span>${i < order.length - 1 ? `<span class="col-resize" data-resize="${k}" title="拖动调整列宽"></span>` : ''}</div>`;
     }).join('')}</div>`;
     html += `<div class="dv-rows">${arr.map(it => `
       <div class="dv-row ${active().selected.has(it.path) ? 'selected' : ''}" style="grid-template-columns:${gridCols}" data-path="${esc(it.path)}">
@@ -413,8 +482,10 @@ function renderItems(items) {
       </div>`).join('')}</div>`;
     body.innerHTML = html;
     bindColumnDrag(body, items);
-    $$('.dv-header .col').forEach(c => c.onclick = () => {
+    bindColumnResize(body, items);
+    $$('.dv-header .col').forEach(c => c.onclick = (e) => {
       if (Date.now() - lastColumnDrag < 350) return;
+      if (e.target.closest('.col-resize')) return;
       const k = c.dataset.sort;
       if (state.sort.key === k) state.sort.dir = state.sort.dir === 'asc' ? 'desc' : 'asc';
       else state.sort = { key: k, dir: 'asc' };
@@ -524,10 +595,15 @@ async function renderHome() {
     { name: '音乐', path: `${state.home}/Music` },
     { name: '视频', path: `${state.home}/Videos` },
   ];
+  // Pinned folders appear first
+  for (const p of [...state.quickPins].reverse()) {
+    if (!quick.some(q => q.path === p)) quick.unshift({ name: p.split('/').filter(Boolean).pop() || p, path: p, pinned: true });
+  }
   let quickHTML = quick.map(q => `
     <div class="quick-card" data-path="${esc(q.path)}">
       <span class="item-icon">${iconSVG('folder', 28)}</span>
       <span class="qc-meta"><span class="qc-name">${q.name}</span><span class="qc-path">${esc(q.path)}</span></span>
+      ${q.pinned ? `<button class="qc-unpin" data-unpin="${esc(q.path)}" title="取消固定">⊗</button>` : ''}
     </div>`).join('');
   body.innerHTML = `
     <div class="home-section-title">快捷访问</div>
@@ -539,6 +615,7 @@ async function renderHome() {
     c.onclick = () => navigateTo(c.dataset.path);
     c.oncontextmenu = (e) => { e.preventDefault(); showQuickContextMenu(e.clientX, e.clientY, c.dataset.path); };
   });
+  $$('.qc-unpin', body).forEach(b => b.onclick = (e) => { e.stopPropagation(); toggleQuickPin(b.dataset.unpin); });
   updateStatus(0);
 }
 
@@ -714,7 +791,8 @@ $('#closePreview').onclick = () => { state.previewShown = false; $('#previewPane
 function menuHTML(items) {
   return items.map(m => {
     if (m.sep) return '<div class="menu-sep"></div>';
-    return `<div class="menu-item" data-action="${m.action}" ${m.data ? `data-val="${esc(m.data)}"` : ''}>
+    const cls = ['menu-item', m.disabled ? 'disabled' : '', m.sub ? 'has-sub' : ''].filter(Boolean).join(' ');
+    return `<div class="${cls}" data-action="${m.action || ''}" ${m.data ? `data-val="${esc(m.data)}"` : ''}>
       <span class="mi-ico">${m.icon || ''}</span><span>${m.label}</span>
       ${m.shortcut ? `<span class="mi-shortcut">${m.shortcut}</span>` : ''}
     </div>`;
@@ -736,47 +814,151 @@ function bindMenu(menu, handlers, after) {
     if (after) after();
   });
 }
-document.addEventListener('click', () => { $('#contextMenu').classList.add('hidden'); $('#dropdown').classList.add('hidden'); });
+let submenuEl = null;
+function hideSubmenu() { if (submenuEl) { submenuEl.remove(); submenuEl = null; } }
+function openSubmenu(anchorEl, items, handlers) {
+  hideSubmenu();
+  const sub = document.createElement('div');
+  sub.className = 'submenu';
+  sub.innerHTML = menuHTML(items);
+  document.body.appendChild(sub);
+  const r = anchorEl.getBoundingClientRect();
+  sub.style.left = Math.min(r.right + 2, window.innerWidth - sub.offsetWidth - 6) + 'px';
+  sub.style.top = Math.max(2, Math.min(r.top - 5, window.innerHeight - sub.offsetHeight - 6)) + 'px';
+  sub.classList.add('open');
+  submenuEl = sub;
+  bindMenu(sub, handlers, hideSubmenu);
+}
+document.addEventListener('click', () => {
+  $('#contextMenu').classList.add('hidden');
+  $('#dropdown').classList.add('hidden');
+  hideSubmenu();
+});
+
+// The single selected item object (or null)
+function selectedItem() {
+  const p = [...active().selected][0];
+  return p ? active().items.find(i => i.path === p) || { path: p, name: p.split('/').pop(), isDir: false } : null;
+}
 
 function showItemContextMenu(x, y) {
   const count = active().selected.size;
+  const it = selectedItem();
+  const single = count === 1;
+  const isDir = it?.isDir;
   const menu = $('#contextMenu');
   menu.innerHTML = menuHTML([
     { action: 'open', label: '打开', icon: iconSVG('folder', 16), shortcut: 'Enter' },
-    ...(count === 1 ? [{ action: 'openNewTab', label: '在新标签页中打开', icon: iconSVG('folder', 16) }] : []),
+    ...(single ? [
+      { action: 'openNewTab', label: isDir ? '在新标签页中打开' : '用其他应用打开…', icon: isDir ? iconSVG('folder', 16) : '' },
+      { action: 'openTerminal', label: '在终端中打开', icon: '', disabled: !isDir },
+    ] : []),
     { sep: true },
-    { action: 'cut', label: '剪切', shortcut: 'Ctrl+X' },
-    { action: 'copy', label: '复制', shortcut: 'Ctrl+C' },
-    { action: 'paste', label: '粘贴到此处', shortcut: 'Ctrl+V' },
+    { action: 'cut', label: '剪切', shortcut: '⌘X' },
+    { action: 'copy', label: '复制', shortcut: '⌘C' },
+    { action: 'copyPath', label: '复制为路径名', shortcut: '⌥⌘C' },
+    { action: 'paste', label: '粘贴到此处', shortcut: '⌘V', disabled: !state.clipboard },
     { sep: true },
-    { action: 'rename', label: '重命名', shortcut: 'F2' },
+    { action: 'rename', label: '重命名', shortcut: 'F2', disabled: !single },
     { action: 'delete', label: '删除', shortcut: 'Delete' },
     { sep: true },
-    { action: 'reveal', label: '在访达中显示' },
-    { action: 'properties', label: '属性' },
+    { action: 'pin', label: state.quickPins.includes(it?.path) ? '从快速访问取消固定' : '固定到快速访问', disabled: !single },
+    { action: 'compress', label: '压缩为 ZIP' },
+    { sep: true },
+    { action: 'reveal', label: '在访达中显示', disabled: !single },
+    { action: 'properties', label: '属性', disabled: !single },
   ]);
   placeMenu(menu, x, y);
   bindMenu(menu, {
-    open: () => { const p = [...active().selected][0]; const it = active().items.find(i => i.path === p); it?.isDir ? navigateTo(p) : API.openPath(p); },
-    openNewTab: () => { const p = [...active().selected][0]; const it = active().items.find(i => i.path === p); if (it?.isDir) newTab(p); else API.openPath(p); },
+    open: () => { const p = [...active().selected][0]; const o = active().items.find(i => i.path === p); o?.isDir ? navigateTo(p) : API.openPath(p); },
+    openNewTab: async () => {
+      const p = [...active().selected][0];
+      const o = active().items.find(i => i.path === p);
+      if (o?.isDir) newTab(p);
+      else showOpenWith(p);
+    },
+    openTerminal: () => { if (it?.path) API.openTerminal(it.path); },
     cut: () => setClipboard('cut'),
     copy: () => setClipboard('copy'),
+    copyPath: () => copyPathsToClipboard([...active().selected]),
     paste: () => pasteInto(active().path),
     rename: () => startRename(),
     delete: () => deleteSelected(),
+    pin: () => toggleQuickPin(it?.path),
+    compress: () => compressSelected([...active().selected]),
     reveal: () => API.revealInFinder([...active().selected][0]),
     properties: () => showProperties([...active().selected][0]),
   });
 }
+
+async function showOpenWith(p) {
+  const res = await API.listApps();
+  const apps = res.ok ? res.apps : [];
+  modal({
+    title: '打开方式',
+    body: `<div>选择要用哪个应用打开 <strong>${esc(p.split('/').pop())}</strong>：</div>
+      <div class="app-grid" id="appGrid">${apps.map(a => `<button class="app-btn" data-app="${esc(a)}">${esc(a)}</button>`).join('')}</div>`,
+    cancelText: '取消', okText: '系统默认',
+    onOk: async () => { const r = await API.openWith(p, ''); if (!r.ok) toast(r.error, true); return true; }
+  });
+  $$('#appGrid .app-btn').forEach(b => b.onclick = async () => {
+    const r = await API.openWith(p, b.dataset.app);
+    closeModal();
+    if (!r.ok) toast(r.error, true); else toast(`已用 ${b.dataset.app} 打开`);
+  });
+}
+
+function copyPathsToClipboard(paths) {
+  if (!paths.length) return;
+  API.copyToClipboard(paths.join('\n'));
+  toast(paths.length === 1 ? '已复制路径' : `已复制 ${paths.length} 个路径`);
+}
+
+function toggleQuickPin(p) {
+  if (!p) return;
+  const idx = state.quickPins.indexOf(p);
+  if (idx >= 0) { state.quickPins.splice(idx, 1); toast('已从快速访问取消固定'); }
+  else { state.quickPins.push(p); toast('已固定到快速访问'); }
+  saveQuickPins();
+  if (active()?.path === state.home) renderHome();
+}
+
+async function compressSelected(paths) {
+  if (!paths.length) return;
+  const parent = paths[0].split('/').slice(0, -1).join('/') || '/';
+  const suggested = paths.length === 1 ? (paths[0].split('/').pop() + '.zip') : '压缩文件.zip';
+  modal({
+    title: '压缩为 ZIP',
+    body: `将 ${paths.length} 个项目压缩到 <strong>${esc(parent)}</strong>`,
+    input: true, inputValue: suggested, okText: '压缩',
+    onOk: async (name) => {
+      if (!name || !name.trim()) return false;
+      let dest = name.trim();
+      if (!/\.zip$/i.test(dest)) dest += '.zip';
+      const destZip = dest.startsWith('/') ? dest : pathJoin(parent, dest);
+      toast('正在压缩…');
+      const res = await API.compress(paths, destZip);
+      if (!res.ok) { toast(res.error || '压缩失败', true); return false; }
+      toast('压缩完成：' + dest.split('/').pop());
+      refresh();
+      return true;
+    }
+  });
+}
+function pathJoin(dir, name) { return dir === '/' ? '/' + name : dir + '/' + name; }
 function showBackgroundContextMenu(x, y) {
   const menu = $('#contextMenu');
   menu.innerHTML = menuHTML([
-    { action: 'newFolder', label: '新建文件夹', icon: iconSVG('folder', 16), shortcut: 'Ctrl+Shift+N' },
-    { action: 'newFile', label: '新建文本文档' },
+    { action: 'newFolder', label: '新建文件夹', icon: iconSVG('folder', 16), shortcut: '⌘⇧N' },
+    { action: 'newFile', label: '新建文本文档', icon: iconSVG('txt', 16) },
     { sep: true },
-    { action: 'paste', label: '粘贴', shortcut: 'Ctrl+V' },
+    { action: 'paste', label: '粘贴', shortcut: '⌘V', disabled: !state.clipboard },
+    { action: 'pastePath', label: '粘贴为路径' },
     { sep: true },
-    { action: 'selectAll', label: '全选', shortcut: 'Ctrl+A' },
+    { action: 'openTerminal', label: '在终端中打开' },
+    { action: 'copyPath', label: '复制文件夹路径' },
+    { sep: true },
+    { action: 'selectAll', label: '全选', shortcut: '⌘A' },
     { action: 'refresh', label: '刷新', shortcut: 'F5' },
     { sep: true },
     { action: 'properties', label: '属性' },
@@ -786,6 +968,13 @@ function showBackgroundContextMenu(x, y) {
     newFolder: () => createNew('folder'),
     newFile: () => createNew('file'),
     paste: () => pasteInto(active().path),
+    pastePath: async () => {
+      const r = await new Promise(res => navigator.clipboard?.readText?.().then(t => res(t)).catch(() => res('')) || res(''));
+      if (!r) { toast('剪贴板中没有路径', true); return; }
+      toast(`路径：${r.split('\n')[0]}`);
+    },
+    openTerminal: () => API.openTerminal(active().path),
+    copyPath: () => copyPathsToClipboard([active().path]),
     selectAll: () => { active().items.forEach(i => active().selected.add(i.path)); updateSelectionUI(); updateStatus(); },
     refresh,
     properties: () => showFolderProperties(),
@@ -795,10 +984,20 @@ function showQuickContextMenu(x, y, p) {
   const menu = $('#contextMenu');
   menu.innerHTML = menuHTML([
     { action: 'open', label: '打开' },
+    { action: 'openTerminal', label: '在终端中打开' },
+    { action: 'copyPath', label: '复制为路径名' },
+    { sep: true },
+    { action: 'pin', label: state.quickPins.includes(p) ? '从快速访问取消固定' : '固定到快速访问' },
     { action: 'reveal', label: '在访达中显示' },
   ]);
   placeMenu(menu, x, y);
-  bindMenu(menu, { open: () => navigateTo(p), reveal: () => API.revealInFinder(p) });
+  bindMenu(menu, {
+    open: () => navigateTo(p),
+    openTerminal: () => API.openTerminal(p),
+    copyPath: () => copyPathsToClipboard([p]),
+    pin: () => toggleQuickPin(p),
+    reveal: () => API.revealInFinder(p),
+  });
 }
 
 /* ============================================================
@@ -1075,6 +1274,7 @@ document.addEventListener('keydown', (e) => {
   const mod = e.metaKey || e.ctrlKey;
   if (mod && e.key.toLowerCase() === 't') { e.preventDefault(); newTab(state.home); }
   else if (mod && e.key.toLowerCase() === 'w') { e.preventDefault(); closeTab(state.activeTab); }
+  else if (mod && e.altKey && e.key.toLowerCase() === 'c' && !typing) { e.preventDefault(); copyPathsToClipboard([...active().selected]); }
   else if (mod && e.key.toLowerCase() === 'c' && !typing) { e.preventDefault(); setClipboard('copy'); }
   else if (mod && e.key.toLowerCase() === 'x' && !typing) { e.preventDefault(); setClipboard('cut'); }
   else if (mod && e.key.toLowerCase() === 'v' && !typing) { e.preventDefault(); pasteInto(active().path); }

@@ -1,6 +1,6 @@
 {
   "name": "win-explorer-mac",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Windows 11 File Explorer clone for macOS",
   "main": "main.js",
   "author": "WorkBuddy",
