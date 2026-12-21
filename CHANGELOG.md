@@ -2,6 +2,17 @@
 
 本项目所有重要变更均记录于此文件。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.0] - 2026-12-21
+
+### 修复
+- 快速访问「视频」栏目点击显示「无法访问」：改为探测系统真实目录（macOS 为 `Movies`），兼容中英文/localized 目录名
+- 外接存储设备（U 盘 / 移动硬盘）不再需要重启应用：新增 `/Volumes` 热插拔监听，插入/拔出后导航窗格「此电脑」实时刷新，显示设备名称与容量，并提供推出按钮；外置盘可正常浏览、复制、剪切、粘贴、删除
+
+### 新增
+- 地址栏支持 FTP：输入 `ftp://主机` 即可连接，弹窗填写端口/用户名/密码/FTPS
+- FTP 完整文件操作：列目录、进入子目录、返回上级、新建文件夹、重命名、删除；本地↔FTP 上传/下载（复制/剪切粘贴），FTP 间传输经本地临时目录中转，均带进度显示
+- 「网络」页新增「连接到 FTP」按钮
+
 ## [1.2.0] - 2026-12-20
 
 ### 新增
@@ -42,6 +53,7 @@
 - 自定义应用图标（SVG → PNG → ICNS）
 - DMG 打包配置（arm64）
 
+[1.3.0]: https://github.com/Sendg001/windows-explorer-mac/releases/tag/v1.3.0
 [1.2.0]: https://github.com/Sendg001/windows-explorer-mac/releases/tag/v1.2.0
 [1.1.0]: https://github.com/Sendg001/windows-explorer-mac/releases/tag/v1.1.0
 [1.0.0]: https://github.com/Sendg001/windows-explorer-mac/releases/tag/v1.0.0

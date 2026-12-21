@@ -38,6 +38,7 @@ const state = {
   columnOrder: ['name', 'mtime', 'kind', 'size'],
   columnWidths: loadColumnWidths(),
   quickPins: loadQuickPins(),
+  homeDirs: null, // resolved real paths of standard user folders (Videos -> Movies etc.)
   iconCache: new Map(),
 };
 
@@ -67,6 +68,8 @@ function iconSVG(name, size = 20) {
   const P = {
     folder: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#ffc83d" d="M2 6.5A1.5 1.5 0 0 1 3.5 5h5.2l1.7 2h10.1A1.5 1.5 0 0 1 22 8.5v10a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 2 18.5v-12z"/><path fill="#ffb900" d="M2 9.5h20v9a1.5 1.5 0 0 1-1.5 1.5h-17A1.5 1.5 0 0 1 2 18.5v-9z"/></svg>`,
     drive: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#8a8f98" d="M3 7h18v10H3V7z"/><path fill="#b6bbc4" d="M3 7h18v2H3V7z"/><circle cx="17.5" cy="14.5" r="1.2" fill="#4caf50"/></svg>`,
+    usb: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#5a8fbf" d="M11 2h2v3h2.5l1.5 2v3h-2V8h-1v9.2a3.5 3.5 0 1 1-2 0V8H9v2H7V7l1.5-2H11V2z"/></svg>`,
+    ftp: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#2e7d32" d="M3 20h18v-2H3v2zm1.5-4h15l-1.2-9.4a1 1 0 0 0-1-.9H7.7a1 1 0 0 0-1 .9L5.5 16zm6.3-9h2v6h-2V7zm4 0h2v6h-2V7z"/></svg>`,
     home: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#d58300" d="M12 3l9 8h-3v10h-5v-6h-2v6H6V11H3l9-8z"/></svg>`,
     network: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#0067c0" d="M12 2a10 10 0 0 0-10 10h3a7 7 0 0 1 14 0h3A10 10 0 0 0 12 2zm0 6a4 4 0 0 0-4 4h8a4 4 0 0 0-4-4zm0 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/></svg>`,
     txt: `<svg viewBox="0 0 24 24" width="${size}" height="${size}"><path fill="#fff" stroke="#9aa0a6" d="M6 2h9l5 5v15H6V2z"/><path fill="#e8eaed" d="M15 2v5h5"/><path fill="#5f6368" d="M9 12h8v1.5H9V12zm0 3h8v1.5H9V15zm0 3h5v1.5H9V18z"/></svg>`,
@@ -165,9 +168,67 @@ $('#modalBackdrop').addEventListener('click', (e) => { if (e.target.id === 'moda
 /* ============================================================
    Navigation
    ============================================================ */
+const isFtpPath = (p) => /^ftp:\/\//i.test(p || '');
+function ftpParts(p) {
+  const m = /^ftp:\/\/([^/@]+)@([^/]+)(\/.*)?$/i.exec(p || '');
+  return m ? { sid: m[1], host: m[2], remote: m[3] || '/' } : null;
+}
+
+// Open an item: folders navigate; local files open directly; FTP files are
+// downloaded to Downloads first, then opened with the system default app.
+async function openItem(p) {
+  const it = active()?.items?.find(i => i.path === p);
+  if (it?.isDir) { navigateTo(p); return; }
+  if (isFtpPath(p)) {
+    toast('正在下载文件…');
+    const job = await API.newJob();
+    currentJob = { id: job.jobId, cancelled: false };
+    beginTransferUI('copy');
+    const sid = ftpParts(p).sid;
+    const res = await API.ftpDownload(sid, [ftpParts(p).remote], `${state.home}/Downloads`, currentJob.id);
+    endTransferUI();
+    if (!res.ok) { toast(res.error || '下载失败', true); return; }
+    if (res.paths?.[0]) API.openPath(res.paths[0]);
+    return;
+  }
+  API.openPath(p);
+}
+
+async function downloadFtpTo(p) {
+  toast('请选择下载位置…');
+  const res = await API.pickFolder();
+  if (!res.ok) return;
+  const job = await API.newJob();
+  currentJob = { id: job.jobId, cancelled: false };
+  beginTransferUI('copy');
+  const sid = ftpParts(p).sid;
+  const r = await API.ftpDownload(sid, [ftpParts(p).remote], res.path, currentJob.id);
+  endTransferUI();
+  if (!r.ok) toast(r.error || '下载失败', true);
+  else toast('已下载到所选文件夹');
+}
+
 async function navigateTo(path, push = true) {
   if (!path) return;
   const tab = active();
+  if (isFtpPath(path)) {
+    const res = await API.ftpList(path);
+    if (!res.ok) { toast(`FTP 访问失败：${res.error}`, true); return; }
+    tab.path = path;
+    tab.selected.clear();
+    tab.renaming = null;
+    tab.items = res.items;
+    if (push) pushHistory(tab, path);
+    state.searchQuery = '';
+    $('#searchInput').value = '';
+    $('#searchbox').classList.remove('has-value');
+    renderAddressBar();
+    renderTabs();
+    renderContent();
+    updateNavButtons();
+    updateNavSelection();
+    return;
+  }
   if (path === '__NETWORK__') {
     tab.path = path;
     tab.selected.clear();
@@ -214,8 +275,17 @@ function updateNavButtons() {
 function goBack() { const t = active(); if (t && t.hIndex > 0) { t.hIndex--; navigateTo(t.history[t.hIndex], false); updateNavButtons(); } }
 function goForward() { const t = active(); if (t && t.hIndex < t.history.length - 1) { t.hIndex++; navigateTo(t.history[t.hIndex], false); updateNavButtons(); } }
 async function goUp() {
-  const p = await API.getParent(active().path);
-  if (p.path !== active().path) navigateTo(p.path);
+  const cur = active().path;
+  if (isFtpPath(cur)) {
+    const fp = ftpParts(cur);
+    const segs = fp.remote.split('/').filter(Boolean);
+    segs.pop();
+    const parent = `ftp://${fp.sid}@${fp.host}/` + segs.join('/');
+    if (parent !== cur) navigateTo(parent);
+    return;
+  }
+  const p = await API.getParent(cur);
+  if (p.path !== cur) navigateTo(p.path);
 }
 function refresh() { navigateTo(active().path, false); }
 
@@ -231,10 +301,12 @@ function renderTabs() {
   const el = $('#tabs');
   el.innerHTML = state.tabs.map((tab, i) => {
     const isNetwork = tab.path === '__NETWORK__';
-    const name = isNetwork ? '网络' : (tab.path === state.home ? '主页' : (tab.path.split('/').pop() || tab.path));
+    const isFtp = isFtpPath(tab.path);
+    const fp = isFtp ? ftpParts(tab.path) : null;
+    const name = isNetwork ? '网络' : isFtp ? (fp.remote.split('/').filter(Boolean).pop() || fp.host) : (tab.path === state.home ? '主页' : (tab.path.split('/').pop() || tab.path));
     const isHome = tab.path === state.home;
     return `<div class="tab ${i === state.activeTab ? 'active' : ''}" data-idx="${i}">
-      <span class="tab-icon">${isNetwork ? iconSVG('network', 15) : isHome ? iconSVG('home', 15) : iconSVG('folder', 15)}</span>
+      <span class="tab-icon">${isNetwork ? iconSVG('network', 15) : isFtp ? iconSVG('ftp', 15) : isHome ? iconSVG('home', 15) : iconSVG('folder', 15)}</span>
       <span class="tab-label">${esc(name)}</span>
       <button class="tab-close" data-close="${i}" title="关闭标签页">×</button>
     </div>`;
@@ -273,6 +345,27 @@ function renderAddressBar() {
     $('#pathInput').value = '网络';
     return;
   }
+  if (isFtpPath(path)) {
+    const fp = ftpParts(path);
+    const segs = (fp.remote || '/').split('/').filter(Boolean);
+    let acc = `ftp://${fp.host}`;
+    let html = `<span class="crumb current" title="${esc(path)}">${iconSVG('ftp', 15)} ${esc(fp.host)}</span>`;
+    segs.forEach((s) => {
+      acc += '/' + s;
+      html += `<span class="crumb-sep">›</span><span class="crumb" data-path="${esc(acc)}">${esc(s)}</span>`;
+    });
+    // Rebuild with host as a clickable root
+    acc = `ftp://${fp.sid}@${fp.host}/`;
+    html = `<span class="crumb" data-path="${esc(acc)}" title="FTP 根目录">${iconSVG('ftp', 15)} ${esc(fp.host)}</span>`;
+    segs.forEach((s) => {
+      acc += (acc.endsWith('/') ? '' : '/') + s;
+      html += `<span class="crumb-sep">›</span><span class="crumb ${s === segs[segs.length - 1] ? 'current' : ''}" data-path="${esc(acc)}">${esc(s)}</span>`;
+    });
+    bc.innerHTML = html;
+    $$('.crumb', bc).forEach(c => c.onclick = () => navigateTo(c.dataset.path));
+    $('#pathInput').value = path;
+    return;
+  }
   const parts = path.split('/').filter(Boolean);
   let html = `<span class="crumb" data-path="/" title="根目录">${iconSVG('drive', 15)}</span>`;
   let acc = '';
@@ -297,6 +390,7 @@ $('#pathInput').addEventListener('keydown', (e) => {
     if (p === '网络' || p.toLowerCase() === 'network') p = '__NETWORK__';
     else if (p === '~') p = state.home;
     else if (p.startsWith('~/')) p = state.home + p.slice(1);
+    if (/^ftp:\/\//i.test(p)) { showFtpConnectDialog(p); return; }
     navigateTo(p);
     $('#pathInput').classList.remove('active');
     $('#breadcrumb').classList.remove('hidden');
@@ -352,7 +446,12 @@ function sortedItems(items) {
 function renderContent() {
   const tab = active();
   const path = tab.path;
-  $('#contentTitle').textContent = state.searchQuery ? `搜索结果：${state.searchQuery}` : (path === state.home ? '主页' : (path.split('/').pop() || path));
+  let title = path === state.home ? '主页' : (path.split('/').pop() || path);
+  if (isFtpPath(path)) {
+    const fp = ftpParts(path);
+    title = fp.remote.split('/').filter(Boolean).pop() || `FTP · ${fp.host}`;
+  }
+  $('#contentTitle').textContent = state.searchQuery ? `搜索结果：${state.searchQuery}` : title;
   if (path === state.home && !state.searchQuery) { renderHome(); return; }
   if (state.view === 'gallery') { renderGallery(tab.items); return; }
   renderItems(tab.items);
@@ -539,12 +638,7 @@ function bindItemEvents(container, arr) {
       updateStatus(arr.length);
       updatePreview();
     };
-    row.ondblclick = () => {
-      const it = arr.find(x => x.path === p);
-      if (!it) return;
-      if (it.isDir) navigateTo(it.path);
-      else API.openPath(it.path);
-    };
+    row.ondblclick = () => openItem(p);
     row.oncontextmenu = (e) => {
       e.preventDefault();
       if (!active().selected.has(p)) {
@@ -585,15 +679,19 @@ function updateStatus(total) {
 /* ============================================================
    Home page
    ============================================================ */
+function homeDir(key, fallbackName) {
+  return state.homeDirs?.[key] || `${state.home}/${fallbackName}`;
+}
+
 async function renderHome() {
   const body = $('#contentBody');
   const quick = [
-    { name: '桌面', path: `${state.home}/Desktop` },
-    { name: '文档', path: `${state.home}/Documents` },
-    { name: '下载', path: `${state.home}/Downloads` },
-    { name: '图片', path: `${state.home}/Pictures` },
-    { name: '音乐', path: `${state.home}/Music` },
-    { name: '视频', path: `${state.home}/Videos` },
+    { name: '桌面', path: homeDir('desktop', 'Desktop') },
+    { name: '文档', path: homeDir('documents', 'Documents') },
+    { name: '下载', path: homeDir('downloads', 'Downloads') },
+    { name: '图片', path: homeDir('pictures', 'Pictures') },
+    { name: '音乐', path: homeDir('music', 'Music') },
+    { name: '视频', path: homeDir('videos', 'Movies') },
   ];
   // Pinned folders appear first
   for (const p of [...state.quickPins].reverse()) {
@@ -645,6 +743,65 @@ function setGallery() {
 }
 
 /* ============================================================
+   FTP
+   ============================================================ */
+function showFtpConnectDialog(prefill = '') {
+  let host = '', port = '21', user = 'anonymous', password = '', startPath = '/';
+  const raw = (prefill || '').trim();
+  if (raw) {
+    const m = /^ftp:\/\/([^/]+)(\/.*)?$/i.exec(raw);
+    if (m) {
+      let authority = m[1];
+      if (authority.includes('@')) {
+        const at = authority.lastIndexOf('@');
+        const cred = authority.slice(0, at);
+        const hp = authority.slice(at + 1);
+        const ci = cred.indexOf(':');
+        user = ci >= 0 ? cred.slice(0, ci) : cred;
+        password = ci >= 0 ? cred.slice(ci + 1) : '';
+        authority = hp;
+      }
+      const pi = authority.indexOf(':');
+      if (pi >= 0) { host = authority.slice(0, pi); port = authority.slice(pi + 1); }
+      else host = authority;
+      startPath = m[2] || '/';
+    }
+  }
+  modal({
+    title: '连接到 FTP 服务器',
+    body: `<div class="ftp-form">
+      <label>服务器地址<input id="ftpHost" placeholder="例如 192.168.1.10 或 ftp.example.com" value="${esc(host)}"></label>
+      <div class="ftp-row">
+        <label>端口<input id="ftpPort" value="${esc(port)}"></label>
+        <label>用户名<input id="ftpUser" value="${esc(user)}"></label>
+      </div>
+      <label>密码<input id="ftpPass" type="password" placeholder="匿名访问可留空" value="${esc(password)}"></label>
+      <label class="ftp-check"><input id="ftpSecure" type="checkbox"> 使用 FTPS（TLS 加密）</label>
+    </div>`,
+    okText: '连接',
+    hint: '连接后可在 FTP 目录中浏览、下载到本地，或从本地上传文件（支持复制/粘贴）。',
+    onOk: async () => {
+      const opts = {
+        host: $('#ftpHost').value.trim(),
+        port: $('#ftpPort').value.trim() || '21',
+        user: $('#ftpUser').value.trim() || 'anonymous',
+        password: $('#ftpPass').value,
+        secure: $('#ftpSecure').checked,
+      };
+      if (!opts.host) { toast('请输入服务器地址', true); return false; }
+      toast('正在连接 FTP 服务器…');
+      const res = await API.ftpConnect(opts);
+      if (!res.ok) { toast(res.error, true); return false; }
+      toast(`已连接到 ${opts.host}`);
+      let root = res.root;
+      if (startPath && startPath !== '/') root = `ftp://${res.sessionId}@${res.host}${startPath}`;
+      newTab(root);
+      return true;
+    }
+  });
+}
+
+/* ============================================================
    Network
    ============================================================ */
 function showConnectDialog(prefill = '') {
@@ -687,6 +844,7 @@ async function renderNetwork() {
   body.innerHTML = `
     <div class="net-toolbar">
       <button class="net-action primary" id="netConnectBtn">＋ 连接到服务器…</button>
+      <button class="net-action" id="netFtpBtn">${iconSVG('ftp', 15)} 连接到 FTP…</button>
       <button class="net-action" id="netScanBtn">⟳ 扫描局域网</button>
       <span class="net-hint">发现同一网络中的设备与共享文件夹</span>
     </div>
@@ -698,6 +856,7 @@ async function renderNetwork() {
     <div id="netIfaces"></div>
   `;
   $('#netConnectBtn').onclick = () => showConnectDialog();
+  if ($('#netFtpBtn')) $('#netFtpBtn').onclick = () => showFtpConnectDialog();
   $('#netScanBtn').onclick = async () => {
     const btn = $('#netScanBtn');
     btn.disabled = true;
@@ -846,12 +1005,13 @@ function showItemContextMenu(x, y) {
   const it = selectedItem();
   const single = count === 1;
   const isDir = it?.isDir;
+  const onFtp = it ? isFtpPath(it.path) : false;
   const menu = $('#contextMenu');
   menu.innerHTML = menuHTML([
-    { action: 'open', label: '打开', icon: iconSVG('folder', 16), shortcut: 'Enter' },
+    { action: 'open', label: onFtp ? (isDir ? '打开' : '下载并打开') : '打开', icon: iconSVG('folder', 16), shortcut: 'Enter' },
     ...(single ? [
-      { action: 'openNewTab', label: isDir ? '在新标签页中打开' : '用其他应用打开…', icon: isDir ? iconSVG('folder', 16) : '' },
-      { action: 'openTerminal', label: '在终端中打开', icon: '', disabled: !isDir },
+      { action: 'openNewTab', label: isDir ? '在新标签页中打开' : (onFtp ? '下载到电脑…' : '用其他应用打开…'), icon: isDir ? iconSVG('folder', 16) : '' },
+      { action: 'openTerminal', label: '在终端中打开', icon: '', disabled: !isDir || onFtp },
     ] : []),
     { sep: true },
     { action: 'cut', label: '剪切', shortcut: '⌘X' },
@@ -862,19 +1022,20 @@ function showItemContextMenu(x, y) {
     { action: 'rename', label: '重命名', shortcut: 'F2', disabled: !single },
     { action: 'delete', label: '删除', shortcut: 'Delete' },
     { sep: true },
-    { action: 'pin', label: state.quickPins.includes(it?.path) ? '从快速访问取消固定' : '固定到快速访问', disabled: !single },
-    { action: 'compress', label: '压缩为 ZIP' },
+    { action: 'pin', label: state.quickPins.includes(it?.path) ? '从快速访问取消固定' : '固定到快速访问', disabled: !single || onFtp },
+    { action: 'compress', label: '压缩为 ZIP', disabled: onFtp },
     { sep: true },
-    { action: 'reveal', label: '在访达中显示', disabled: !single },
+    { action: 'reveal', label: '在访达中显示', disabled: !single || onFtp },
     { action: 'properties', label: '属性', disabled: !single },
   ]);
   placeMenu(menu, x, y);
   bindMenu(menu, {
-    open: () => { const p = [...active().selected][0]; const o = active().items.find(i => i.path === p); o?.isDir ? navigateTo(p) : API.openPath(p); },
+    open: () => { const p = [...active().selected][0]; if (p) openItem(p); },
     openNewTab: async () => {
       const p = [...active().selected][0];
       const o = active().items.find(i => i.path === p);
       if (o?.isDir) newTab(p);
+      else if (isFtpPath(p)) downloadFtpTo(p);
       else showOpenWith(p);
     },
     openTerminal: () => { if (it?.path) API.openTerminal(it.path); },
@@ -947,15 +1108,16 @@ async function compressSelected(paths) {
 }
 function pathJoin(dir, name) { return dir === '/' ? '/' + name : dir + '/' + name; }
 function showBackgroundContextMenu(x, y) {
+  const onFtp = isFtpPath(active().path);
   const menu = $('#contextMenu');
   menu.innerHTML = menuHTML([
     { action: 'newFolder', label: '新建文件夹', icon: iconSVG('folder', 16), shortcut: '⌘⇧N' },
-    { action: 'newFile', label: '新建文本文档', icon: iconSVG('txt', 16) },
+    { action: 'newFile', label: '新建文本文档', icon: iconSVG('txt', 16), disabled: onFtp },
     { sep: true },
     { action: 'paste', label: '粘贴', shortcut: '⌘V', disabled: !state.clipboard },
     { action: 'pastePath', label: '粘贴为路径' },
     { sep: true },
-    { action: 'openTerminal', label: '在终端中打开' },
+    { action: 'openTerminal', label: '在终端中打开', disabled: onFtp },
     { action: 'copyPath', label: '复制文件夹路径' },
     { sep: true },
     { action: 'selectAll', label: '全选', shortcut: '⌘A' },
@@ -973,7 +1135,7 @@ function showBackgroundContextMenu(x, y) {
       if (!r) { toast('剪贴板中没有路径', true); return; }
       toast(`路径：${r.split('\n')[0]}`);
     },
-    openTerminal: () => API.openTerminal(active().path),
+    openTerminal: () => { if (!isFtpPath(active().path)) API.openTerminal(active().path); },
     copyPath: () => copyPathsToClipboard([active().path]),
     selectAll: () => { active().items.forEach(i => active().selected.add(i.path)); updateSelectionUI(); updateStatus(); },
     refresh,
@@ -1027,24 +1189,63 @@ API.onProgress((p) => {
   updateTransferUI(p);
 });
 
-async function pasteInto(destDir) {
-  if (!state.clipboard) return;
-  const { mode, sources } = state.clipboard;
-  const job = await API.newJob();
-  currentJob = { id: job.jobId, cancelled: false };
+function beginTransferUI(mode) {
   $('#transferTitle').textContent = mode === 'cut' ? '正在移动' : '正在复制';
   $('#transferIcon').innerHTML = iconSVG('folder', 30);
   $('#transferCancel').disabled = false;
   $('#transferCancel').textContent = '取消';
   updateTransferUI({ bytes: 0, totalBytes: 0, files: 0, totalFiles: 0, speed: 0, currentFile: '正在准备…' });
   $('#transferBackdrop').classList.remove('hidden');
-
-  const res = mode === 'cut'
-    ? await API.moveItems(sources, destDir, currentJob.id)
-    : await API.copyItems(sources, destDir, currentJob.id);
-
+}
+function endTransferUI() {
   $('#transferBackdrop').classList.add('hidden');
   currentJob = null;
+}
+
+async function pasteInto(destDir) {
+  if (!state.clipboard) return;
+  const { mode, sources } = state.clipboard;
+  const anyFtpSrc = sources.some(isFtpPath);
+  const destFtp = isFtpPath(destDir);
+  const job = await API.newJob();
+  currentJob = { id: job.jobId, cancelled: false };
+  beginTransferUI(mode);
+
+  let res;
+  if (!anyFtpSrc && !destFtp) {
+    // local -> local
+    res = mode === 'cut'
+      ? await API.moveItems(sources, destDir, currentJob.id)
+      : await API.copyItems(sources, destDir, currentJob.id);
+  } else if (anyFtpSrc && !destFtp) {
+    // FTP -> local (download). Cut also downloads (FTP server-side move across dirs is separate).
+    const sid = ftpParts(sources[0]).sid;
+    const remotePaths = sources.map(s => ftpParts(s).remote);
+    res = await API.ftpDownload(sid, remotePaths, destDir, currentJob.id);
+    if (res.ok && mode === 'cut') await API.ftpDelete(sources);
+  } else if (!anyFtpSrc && destFtp) {
+    // local -> FTP (upload)
+    const sid = ftpParts(destDir).sid;
+    const remoteDir = ftpParts(destDir).remote;
+    res = await API.ftpUpload(sid, sources, remoteDir, currentJob.id);
+    if (res.ok && mode === 'cut') await API.trashItems(sources);
+  } else {
+    // FTP -> FTP (same or different session): download to a temp dir, then upload
+    toast('正在通过临时目录在 FTP 间传输…');
+    const tmp = `${state.home}/Downloads/__ftp_transfer_${Date.now()}`;
+    const srcSid = ftpParts(sources[0]).sid;
+    const srcRemote = sources.map(s => ftpParts(s).remote);
+    res = await API.ftpDownload(srcSid, srcRemote, tmp, currentJob.id);
+    if (res.ok) {
+      const dst = ftpParts(destDir);
+      const r2 = await API.ftpUpload(dst.sid, res.paths, dst.remote, currentJob.id);
+      if (!r2.ok) res = r2;
+      if (res.ok && mode === 'cut') await API.ftpDelete(sources);
+      await API.trashItems([tmp]).catch(() => {});
+    }
+  }
+
+  endTransferUI();
   if (!res.ok) {
     if (res.cancelled) { toast('已取消操作'); refresh(); }
     else toast(res.error || '操作失败', true);
@@ -1073,9 +1274,16 @@ function createNew(type) {
     okText: '创建',
     onOk: async (name) => {
       if (!name || !name.trim()) return false;
-      const res = type === 'folder'
-        ? await API.mkdir(active().path, name.trim())
-        : await API.createFile(active().path, name.trim());
+      const cur = active().path;
+      let res;
+      if (isFtpPath(cur)) {
+        if (type !== 'folder') { toast('FTP 服务器仅支持新建文件夹', true); return false; }
+        res = await API.ftpMkdir(cur, name.trim());
+      } else {
+        res = type === 'folder'
+          ? await API.mkdir(cur, name.trim())
+          : await API.createFile(cur, name.trim());
+      }
       if (!res.ok) { toast(res.error, true); return false; }
       refresh();
       return true;
@@ -1097,7 +1305,9 @@ function startRename() {
   const done = async (save) => {
     active().renaming = null;
     if (save && inp.value.trim() && inp.value.trim() !== old) {
-      const res = await API.rename(p, inp.value.trim());
+      const res = isFtpPath(p)
+        ? await API.ftpRename(p, inp.value.trim())
+        : await API.rename(p, inp.value.trim());
       if (!res.ok) toast(res.error, true);
       refresh();
     } else renderContent();
@@ -1111,14 +1321,17 @@ function startRename() {
 async function deleteSelected() {
   const paths = [...active().selected];
   if (!paths.length) return;
+  const ftp = paths.some(isFtpPath);
   modal({
     title: '删除项目',
-    body: `确定要将 ${paths.length} 个项目移动到废纸篓吗？`,
+    body: ftp
+      ? `确定要从 FTP 服务器永久删除 ${paths.length} 个项目吗？此操作不可撤销。`
+      : `确定要将 ${paths.length} 个项目移动到废纸篓吗？`,
     okText: '删除',
     onOk: async () => {
-      const res = await API.trashItems(paths);
+      const res = ftp ? await API.ftpDelete(paths) : await API.trashItems(paths);
       if (!res.ok) { toast(res.error, true); return false; }
-      toast(`已将 ${paths.length} 个项目移到废纸篓`);
+      toast(ftp ? `已删除 ${paths.length} 个远程项目` : `已将 ${paths.length} 个项目移到废纸篓`);
       refresh();
       return true;
     }
@@ -1127,24 +1340,30 @@ async function deleteSelected() {
 async function showProperties(p) {
   if (!p) return;
   const it = active().items.find(x => x.path === p);
-  const stat = await API.getStat(p);
-  const name = it?.name || p.split('/').pop();
+  const onFtp = isFtpPath(p);
+  const stat = onFtp ? { size: it?.size || 0, mtime: it?.mtime || 0 } : await API.getStat(p);
+  const name = it?.name || (onFtp ? ftpParts(p).remote.split('/').pop() : p.split('/').pop());
+  const loc = onFtp ? `FTP · ${ftpParts(p).host}${ftpParts(p).remote.slice(0, ftpParts(p).remote.lastIndexOf('/')) || ''}` : p.split('/').slice(0, -1).join('/');
   modal({
     title: '属性',
     body: `<div style="display:flex;gap:14px;align-items:center"><div style="width:48px;height:48px">${iconFor(it || {name}, 48)}</div><div><strong>${esc(name)}</strong><br><span style="font-size:11px">${it?.kind || '文件'}</span></div></div>
       <div style="margin-top:14px;line-height:1.9">
-      <div>位置：${esc(p.split('/').slice(0,-1).join('/'))}</div>
-      <div>大小：${formatSize(stat.size)}</div>
-      <div>修改日期：${formatDate(stat.mtime)}</div>
+      <div>位置：${esc(loc)}</div>
+      <div>大小：${formatSize(stat?.size)}</div>
+      <div>修改日期：${formatDate(stat?.mtime)}</div>
       <div>类型：${esc(it?.kind || '文件')}</div></div>`,
     cancelText: '关闭', okText: '确定', onOk: () => {}
   });
 }
 async function showFolderProperties() {
   const p = active().path;
+  const onFtp = isFtpPath(p);
+  const fp = onFtp ? ftpParts(p) : null;
+  const label = onFtp ? (fp.remote.split('/').filter(Boolean).pop() || fp.host) : (p.split('/').pop() || p);
+  const loc = onFtp ? `FTP · ${fp.host}${fp.remote.slice(0, fp.remote.lastIndexOf('/')) || ''}` : p.split('/').slice(0, -1).join('/');
   modal({
     title: '文件夹属性',
-    body: `<div><strong>${esc(p.split('/').pop())}</strong></div><div style="margin-top:12px">位置：${esc(p.split('/').slice(0,-1).join('/'))}<br><br>此文件夹包含 ${active().items.length} 个项目。</div>`,
+    body: `<div><strong>${esc(label)}</strong></div><div style="margin-top:12px">位置：${esc(loc)}<br><br>此文件夹包含 ${active().items.length} 个项目。</div>`,
     cancelText: '关闭', okText: '确定', onOk: () => {}
   });
 }
@@ -1235,18 +1454,45 @@ $('#viewStatusBtn').onclick = (e) => {
 async function initNav() {
   const home = await API.getHome();
   state.home = home.path;
+  // Resolve real standard-folder names (Videos->Movies on macOS, localized names, etc.)
+  try { const r = await API.getHomeDirs(); if (r.ok) state.homeDirs = r.dirs; } catch (_) {}
   $$('[data-path^="__HOME__"]').forEach(b => {
-    b.dataset.path = b.dataset.path.replace('__HOME__', state.home);
+    let p = b.dataset.path.replace('__HOME__', state.home);
+    // Map the standard folders to their real resolved paths
+    const key = { Desktop: 'desktop', Documents: 'documents', Downloads: 'downloads', Pictures: 'pictures', Music: 'music', Videos: 'videos', Movies: 'videos' }[p.slice(state.home.length + 1)];
+    if (key && state.homeDirs?.[key]) p = state.homeDirs[key];
+    b.dataset.path = p;
   });
-  const vols = await API.getVolumes();
-  const drives = $('#navDrives');
-  drives.innerHTML = vols.paths.map((p, i) => {
-    const label = p === '/' ? 'Macintosh HD' : (p.split('/').pop() || p);
-    return `<button class="nav-item" data-path="${esc(p)}"><span class="nav-ico">${iconSVG('drive', 18)}</span>${esc(label)}${i === 0 ? ' (Macintosh HD)' : ''}</button>`;
-  }).join('');
+  await renderVolumes();
   bindNavItems();
   newTab(state.home);
 }
+
+async function renderVolumes() {
+  const vols = await API.getVolumes();
+  const drives = $('#navDrives');
+  const list = vols.volumes || vols.paths?.map(p => ({ path: p, label: p === '/' ? 'Macintosh HD' : (p.split('/').pop() || p), isExternal: p !== '/' })) || [];
+  drives.innerHTML = list.map(v => {
+    const label = v.label || v.name || (v.path.split('/').pop() || v.path);
+    const size = v.size ? ` · ${formatSize(v.size)}` : '';
+    const free = v.free ? ` · 可用 ${formatSize(v.free)}` : '';
+    const title = `${v.path}${size}${free}`;
+    return `<button class="nav-item" data-path="${esc(v.path)}" title="${esc(title)}"><span class="nav-ico">${iconSVG(v.isExternal ? 'usb' : 'drive', 18)}</span>${esc(label)}${v.isExternal ? `<span class="nav-eject" data-eject="${esc(v.path)}" title="推出">⏏</span>` : ''}</button>`;
+  }).join('');
+  $$('.nav-eject', drives).forEach(b => b.onclick = async (e) => {
+    e.stopPropagation();
+    toast('正在推出设备…');
+    const r = await API.netDisconnect(b.dataset.eject);
+    if (!r.ok) toast(r.error || '推出失败，设备可能正在使用中', true);
+    else { toast('已推出'); await renderVolumes(); bindNavItems(); }
+  });
+  // Rebind only drive items; other nav items keep their handlers.
+  $$('.nav-item[data-path]', drives).forEach(b => b.onclick = () => navigateTo(b.dataset.path));
+  updateNavSelection();
+}
+
+// External drives can be attached/detached at any time; refresh the pane live.
+API.onVolumesChanged(() => { if ($('#navDrives')) renderVolumes(); });
 function bindNavItems() {
   $$('.nav-item[data-path]').forEach(b => b.onclick = () => navigateTo(b.dataset.path));
   $$('.nav-item[data-nav]').forEach(b => b.onclick = () => {
@@ -1286,7 +1532,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'Delete' || (mod && e.key === 'Backspace')) { e.preventDefault(); deleteSelected(); }
   else if (e.key === 'Enter' && !typing) {
     const sel = [...active().selected];
-    if (sel.length === 1) { const it = active().items.find(i => i.path === sel[0]); it?.isDir ? navigateTo(sel[0]) : API.openPath(sel[0]); }
+    if (sel.length === 1) openItem(sel[0]);
   } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     if (typing) return;
     e.preventDefault();

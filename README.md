@@ -7,7 +7,7 @@
 [![Electron](https://img.shields.io/badge/Electron-33-0476B4?logo=electron&logoColor=white)](https://www.electronjs.org/)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20(Apple%20Silicon)-blue?logo=apple&logoColor=white)](https://www.apple.com/macos/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-1.2.0-orange)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-1.3.0-orange)](CHANGELOG.md)
 
 [English](#english) · [简体中文](#简体中文)
 
@@ -45,11 +45,17 @@
 - 「用其他应用打开…」会从本机已安装的应用中任选一个打开
 - 固定的文件夹会置顶显示在主页「快捷访问」中，可随时取消固定
 
+**外接存储**
+- 「此电脑」实时枚举已挂载卷：U 盘 / 移动硬盘插入或拔出自动刷新，无需重启
+- 显示设备名称、总容量与可用空间，支持一键推出
+- 外置盘可正常浏览、复制、剪切、粘贴、删除、新建
+
 **真正的网络功能**
 - 网卡信息（IP / 子网掩码 / MAC）
 - 已挂载网络共享的浏览与断开
 - 局域网设备发现：ARP 缓存 + 主动 ping 扫描（带实时进度）
 - 连接到 SMB / AFP / NFS 服务器
+- **FTP 客户端**：地址栏输入 `ftp://主机` 或点击「连接到 FTP」；支持 FTPS、列目录、进入子目录、新建/重命名/删除，以及本地↔FTP 上传下载（复制/剪切粘贴，带进度）
 
 ### 📸 界面预览
 
@@ -88,7 +94,7 @@ npm start
 npm run build
 
 # 产物位于 dist/ 目录，例如：
-# dist/文件资源管理器-1.2.0-arm64.dmg
+# dist/文件资源管理器-1.3.0-arm64.dmg
 ```
 
 > ⚠️ 应用未做 Apple 开发者签名。首次打开时 macOS 可能提示"无法验证开发者"，请在「系统设置 → 隐私与安全性」点击"仍要打开"，或右键应用选择"打开"。

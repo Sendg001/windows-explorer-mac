@@ -4,8 +4,14 @@ const fsp = fs.promises;
 const path = require('path');
 const os = require('os');
 const { execFile } = require('child_process');
+const { Client: FtpClient, FileType } = require('basic-ftp');
 
 let mainWindow = null;
+
+/* ----------------------------- FTP sessions ----------------------------- */
+// sessionId -> { client, host, port, user, password, secure }
+const ftpSessions = new Map();
+let FTP_SEQ = 0;
 
 /* ----------------------------- job / progress tracking ----------------------------- */
 const activeJobs = new Map(); // jobId -> { id, cancelled }
@@ -73,6 +79,9 @@ function createWindow() {
     try { mainWindow.webContents.send('win:maximizeChange', { maximized: false }); } catch (_) {}
   });
 
+  // Watch /Volumes so external drives (USB sticks, external disks) appear/disappear live.
+  watchVolumes();
+
   // When the renderer requests navigation to an external http(s) link, open in browser
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:/.test(url)) shell.openExternal(url);
@@ -93,6 +102,50 @@ app.on('window-all-closed', () => {
 });
 
 /* ----------------------------- filesystem helpers ----------------------------- */
+
+// Poll /Volumes for mount changes and notify the renderer. macOS does not emit
+// reliable filesystem events for mount/unmount, so a lightweight poll is used.
+let volumeWatcher = null;
+let lastVolumesKey = '';
+function volumesKey() {
+  try { return fs.readdirSync('/Volumes').sort().join('|'); } catch (_) { return ''; }
+}
+function watchVolumes() {
+  if (volumeWatcher) return;
+  lastVolumesKey = volumesKey();
+  volumeWatcher = setInterval(() => {
+    const key = volumesKey();
+    if (key !== lastVolumesKey) {
+      lastVolumesKey = key;
+      try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('volumes:changed'); } catch (_) {}
+    }
+  }, 1200);
+  volumeWatcher.unref && volumeWatcher.unref();
+}
+
+// Enumerate mounted volumes. Internal system volumes are hidden; external
+// disks and USB sticks (which live under /Volumes) are included with metadata.
+function enumerateVolumes() {
+  const SYSTEM_VOLUMES = new Set(['Macintosh HD', 'Recovery', 'Preboot', 'VM', 'com.apple.TimeMachine.localsnapshots']);
+  const items = [];
+  try {
+    const statfs = (p) => { try { const s = fs.statfsSync(p); return { size: s.blocks * s.bsize, free: s.bavail * s.bsize }; } catch (_) { return { size: 0, free: 0 }; } };
+    const rootFs = statfs('/');
+    items.push({ path: '/', label: 'Macintosh HD', name: 'Macintosh HD', isExternal: false, size: rootFs.size, free: rootFs.free, icon: 'drive' });
+    for (const v of fs.readdirSync('/Volumes')) {
+      if (v.startsWith('.')) continue;
+      if (SYSTEM_VOLUMES.has(v)) continue;
+      // Skip symlinks such as "Macintosh HD -> /"
+      let st;
+      try { st = fs.lstatSync(path.join('/Volumes', v)); } catch (_) { continue; }
+      if (st.isSymbolicLink()) continue;
+      const p = path.join('/Volumes', v);
+      const info = statfs(p);
+      items.push({ path: p, label: v, name: v, isExternal: true, size: info.size, free: info.free, icon: 'usb' });
+    }
+  } catch (_) { /* /Volumes unavailable */ }
+  return items;
+}
 
 function kindOf(name, isDir) {
   if (isDir) return '文件夹';
@@ -282,12 +335,34 @@ ipcMain.handle('fs:listDir', async (_e, dirPath) => {
 
 ipcMain.handle('fs:home', () => ({ ok: true, path: os.homedir() }));
 
+// Resolve the real names of the standard user folders. On Chinese-language macOS
+// these may be localized (e.g. "Videos" is actually "Movies"); returning what
+// really exists prevents quick-access tiles from pointing at dead paths.
+ipcMain.handle('fs:homeDirs', () => {
+  const home = os.homedir();
+  const defs = {
+    desktop: ['Desktop', '桌面'],
+    documents: ['Documents', '文档'],
+    downloads: ['Downloads', '下载'],
+    pictures: ['Pictures', '图片'],
+    music: ['Music', '音乐'],
+    videos: ['Movies', 'Videos', '影片', '视频'],
+  };
+  const dirs = {};
+  for (const [key, candidates] of Object.entries(defs)) {
+    let found = null;
+    for (const c of candidates) {
+      const p = path.join(home, c);
+      try { if (fs.statSync(p).isDirectory()) { found = p; break; } } catch (_) {}
+    }
+    dirs[key] = found || path.join(home, candidates[0]);
+  }
+  return { ok: true, dirs };
+});
+
 ipcMain.handle('fs:volumes', () => {
-  try {
-    const vols = fs.readdirSync('/Volumes').filter(v => v !== 'Macintosh HD');
-    const items = ['/', ...vols.map(v => path.join('/Volumes', v))];
-    return { ok: true, paths: items };
-  } catch (_) { return { ok: true, paths: ['/'] }; }
+  try { return { ok: true, volumes: enumerateVolumes() }; }
+  catch (_) { return { ok: true, volumes: [{ path: '/', label: 'Macintosh HD', name: 'Macintosh HD', isExternal: false, size: 0, free: 0, icon: 'drive' }] }; }
 });
 
 ipcMain.handle('fs:stat', async (_e, p) => {
@@ -584,6 +659,251 @@ ipcMain.handle('net:disconnect', async (_e, localPath) => {
   const r = await runCmd('/sbin/umount', [localPath], 8000);
   if (!r.ok) return { ok: false, error: r.stderr || '断开失败，共享可能正在使用中' };
   return { ok: true };
+});
+
+/* ----------------------------- FTP ----------------------------- */
+// FTP paths are encoded as virtual URLs: ftp://<sessionId>@<host>/remote/path
+// The renderer keeps these opaque; the main process resolves sessionId to a
+// live client and translates remote paths for every operation.
+
+function parseFtpPath(virtualPath) {
+  // ftp://<sid>@<host>/<path>   -> { sid, host, remote }
+  const m = /^ftp:\/\/([^/@]+)@([^/]+)(\/.*)?$/i.exec(virtualPath || '');
+  if (!m) return null;
+  return { sid: m[1], host: m[2], remote: m[3] || '/' };
+}
+function ftpSession(sid) {
+  const s = ftpSessions.get(sid);
+  if (!s) throw new Error('FTP 连接已断开，请重新连接');
+  return s;
+}
+function ftpVirtual(sessionId, host, remote) {
+  const r = remote.startsWith('/') ? remote : '/' + remote;
+  return `ftp://${sessionId}@${host}${r}`;
+}
+function ftpKind(name, isDir) {
+  if (isDir) return '文件夹';
+  return kindOf(name, false);
+}
+
+ipcMain.handle('ftp:connect', async (_e, opts) => {
+  const host = (opts?.host || '').trim();
+  if (!host) return { ok: false, error: '请输入 FTP 服务器地址' };
+  const port = opts.port ? Number(opts.port) : 21;
+  const client = new FtpClient(30000);
+  try {
+    await client.access({
+      host, port,
+      user: opts.user || 'anonymous',
+      password: opts.password || 'anonymous@',
+      secure: opts.secure === true,
+    });
+    const sid = `ftp-${++FTP_SEQ}`;
+    ftpSessions.set(sid, { client, host, port, user: opts.user || 'anonymous', remote: '/' });
+    let cwd = '/';
+    try { cwd = await client.pwd(); } catch (_) {}
+    return { ok: true, sessionId: sid, host, cwd, root: ftpVirtual(sid, host, cwd) };
+  } catch (err) {
+    try { client.close(); } catch (_) {}
+    return { ok: false, error: err.message || '无法连接到 FTP 服务器' };
+  }
+});
+
+ipcMain.handle('ftp:disconnect', async (_e, sid) => {
+  const s = ftpSessions.get(sid);
+  if (s) { try { s.client.close(); } catch (_) {} ftpSessions.delete(sid); }
+  return { ok: true };
+});
+
+ipcMain.handle('ftp:list', async (_e, virtualPath) => {
+  const parsed = parseFtpPath(virtualPath);
+  if (!parsed) return { ok: false, error: '无效的 FTP 路径' };
+  try {
+    const s = ftpSession(parsed.sid);
+    const entries = await s.client.list(parsed.remote);
+    const items = entries.map(e => {
+      const remote = parsed.remote.replace(/\/$/, '') + '/' + e.name;
+      let mtime = e.modifiedAt ? e.modifiedAt.getTime() : 0;
+      if (!mtime && e.date) { const t = Date.parse(e.date); if (!isNaN(t)) mtime = t; }
+      return {
+        name: e.name,
+        path: ftpVirtual(parsed.sid, parsed.host, remote),
+        isDir: e.type === FileType.Directory,
+        isSymlink: e.type === FileType.SymbolicLink,
+        size: e.size || 0,
+        mtime,
+        kind: ftpKind(e.name, e.type === FileType.Directory),
+        ftp: true,
+      };
+    });
+    items.sort((a, b) => {
+      if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    });
+    return { ok: true, items };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+
+ipcMain.handle('ftp:mkdir', async (_e, virtualParent, name) => {
+  const parsed = parseFtpPath(virtualParent);
+  if (!parsed) return { ok: false, error: '无效的 FTP 路径' };
+  try {
+    const s = ftpSession(parsed.sid);
+    const remote = (parsed.remote.replace(/\/$/, '') || '') + '/' + name;
+    await s.client.ensureDir(remote);
+    return { ok: true, path: ftpVirtual(parsed.sid, parsed.host, remote) };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+
+ipcMain.handle('ftp:rename', async (_e, virtualPath, newName) => {
+  const parsed = parseFtpPath(virtualPath);
+  if (!parsed) return { ok: false, error: '无效的 FTP 路径' };
+  try {
+    const s = ftpSession(parsed.sid);
+    const parent = parsed.remote.slice(0, parsed.remote.lastIndexOf('/')) || '/';
+    const from = parsed.remote;
+    const to = (parent.replace(/\/$/, '') || '') + '/' + newName;
+    await s.client.rename(from, to);
+    return { ok: true, path: ftpVirtual(parsed.sid, parsed.host, to) };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+
+ipcMain.handle('ftp:delete', async (_e, paths) => {
+  try {
+    for (const vp of paths) {
+      const parsed = parseFtpPath(vp);
+      if (!parsed) continue;
+      const s = ftpSession(parsed.sid);
+      // Decide dir vs file by listing the parent and matching the name.
+      const name = parsed.remote.split('/').filter(Boolean).pop();
+      const parent = parsed.remote.slice(0, parsed.remote.lastIndexOf('/')) || '/';
+      let isDir = false;
+      try {
+        const entries = await s.client.list(parent);
+        const match = entries.find(e => e.name === name);
+        isDir = match && match.type === FileType.Directory;
+      } catch (_) {}
+      if (isDir) await s.client.removeDir(parsed.remote);
+      else await s.client.remove(parsed.remote, true);
+    }
+    return { ok: true };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+
+// Download remote files/folders to a local directory, with progress.
+ipcMain.handle('ftp:download', async (event, sid, remotePaths, localDir, jobId) => {
+  const job = activeJobs.get(jobId) || { id: jobId, cancelled: false };
+  activeJobs.set(jobId, job);
+  const ctx = { event, job, phase: 'copy', bytes: 0, totalBytes: 0, files: 0, totalFiles: 0, start: Date.now(), currentFile: '' };
+  const results = [];
+  try {
+    const s = ftpSession(sid);
+    s.client.trackProgress(info => {
+      ctx.bytes = info.bytesOverall;
+      const now = Date.now();
+      if (now - (ctx._last || 0) > 80) { ctx._last = now; emitProgress(ctx, ctx.currentFile); }
+    });
+    // Measure
+    for (const rp of remotePaths) {
+      const name = rp.split('/').filter(Boolean).pop();
+      try {
+        const entries = await s.client.list(rp);
+        let bytes = 0, files = 0;
+        const walk = async (dir) => {
+          for (const e of await s.client.list(dir)) {
+            const child = dir.replace(/\/$/, '') + '/' + e.name;
+            if (e.type === FileType.Directory) await walk(child);
+            else { bytes += e.size || 0; files++; }
+          }
+        };
+        await walk(rp);
+        ctx.totalBytes += bytes; ctx.totalFiles += Math.max(1, files);
+      } catch (_) { ctx.totalFiles += 1; }
+      void name;
+    }
+    emitProgress(ctx, '正在准备…');
+
+    await fsp.mkdir(localDir, { recursive: true });
+    const downloadOne = async (remote) => {
+      ensureAlive(job);
+      const name = remote.split('/').filter(Boolean).pop() || 'download';
+      const local = uniqueDest(localDir, name);
+      ctx.currentFile = name;
+      let isDir = false;
+      try {
+        const parent = remote.slice(0, remote.lastIndexOf('/')) || '/';
+        const entries = await s.client.list(parent);
+        const match = entries.find(e => e.name === name);
+        isDir = match && match.type === FileType.Directory;
+      } catch (_) {}
+      if (isDir) {
+        await fsp.mkdir(local, { recursive: true });
+        const walk = async (rDir, lDir) => {
+          ensureAlive(job);
+          for (const e of await s.client.list(rDir)) {
+            const rChild = rDir.replace(/\/$/, '') + '/' + e.name;
+            const lChild = path.join(lDir, e.name);
+            if (e.type === FileType.Directory) { await fsp.mkdir(lChild, { recursive: true }); await walk(rChild, lChild); }
+            else { await s.client.downloadTo(lChild, rChild); ctx.files++; emitProgress(ctx, e.name); }
+          }
+        };
+        await walk(remote, local);
+      } else {
+        await s.client.downloadTo(local, remote);
+        ctx.files++;
+        emitProgress(ctx, name);
+      }
+      results.push(local);
+    };
+    for (const rp of remotePaths) await downloadOne(rp);
+    s.client.trackProgress(undefined);
+    activeJobs.delete(jobId);
+    return { ok: true, paths: results, cancelled: false };
+  } catch (err) {
+    try { ftpSession(sid).client.trackProgress(undefined); } catch (_) {}
+    activeJobs.delete(jobId);
+    if (err.code === 'CANCELLED') return { ok: false, cancelled: true, error: '已取消' };
+    return { ok: false, error: err.message };
+  }
+});
+
+// Upload local files/folders to a remote directory, with progress.
+ipcMain.handle('ftp:upload', async (event, sid, localSources, remoteDir, jobId) => {
+  const job = activeJobs.get(jobId) || { id: jobId, cancelled: false };
+  activeJobs.set(jobId, job);
+  const ctx = { event, job, phase: 'copy', bytes: 0, totalBytes: 0, files: 0, totalFiles: 0, start: Date.now(), currentFile: '' };
+  try {
+    const s = ftpSession(sid);
+    for (const src of localSources) { const m = await measurePath(src); ctx.totalBytes += m.bytes; ctx.totalFiles += m.files; }
+    emitProgress(ctx, '正在准备…');
+    s.client.trackProgress(info => {
+      ctx.bytes = info.bytesOverall;
+      const now = Date.now();
+      if (now - (ctx._last || 0) > 80) { ctx._last = now; emitProgress(ctx, ctx.currentFile); }
+    });
+    for (const src of localSources) {
+      ensureAlive(job);
+      const name = path.basename(src);
+      ctx.currentFile = name;
+      const st = await fsp.lstat(src);
+      const remote = remoteDir.replace(/\/$/, '') + '/' + name;
+      if (st.isDirectory()) {
+        await s.client.uploadFromDir(src, remote);
+        ctx.files++; emitProgress(ctx, name);
+      } else {
+        await s.client.uploadFrom(src, remote);
+        ctx.files++; emitProgress(ctx, name);
+      }
+    }
+    s.client.trackProgress(undefined);
+    activeJobs.delete(jobId);
+    return { ok: true, cancelled: false };
+  } catch (err) {
+    try { ftpSession(sid).client.trackProgress(undefined); } catch (_) {}
+    activeJobs.delete(jobId);
+    if (err.code === 'CANCELLED') return { ok: false, cancelled: true, error: '已取消' };
+    return { ok: false, error: err.message };
+  }
 });
 
 /* ----------------------------- window controls ----------------------------- */

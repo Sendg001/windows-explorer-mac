@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('explorerAPI', {
   // file system
   listDir: (dirPath) => ipcRenderer.invoke('fs:listDir', dirPath),
   getHome: () => ipcRenderer.invoke('fs:home'),
+  getHomeDirs: () => ipcRenderer.invoke('fs:homeDirs'),
   getVolumes: () => ipcRenderer.invoke('fs:volumes'),
   getStat: (p) => ipcRenderer.invoke('fs:stat', p),
   exists: (p) => ipcRenderer.invoke('fs:exists', p),
@@ -24,6 +25,16 @@ contextBridge.exposeInMainWorld('explorerAPI', {
   search: (root, query, limit) => ipcRenderer.invoke('fs:search', root, query, limit),
   getParent: (p) => ipcRenderer.invoke('fs:getParent', p),
   basename: (p) => ipcRenderer.invoke('fs:basename', p),
+
+  // ftp
+  ftpConnect: (opts) => ipcRenderer.invoke('ftp:connect', opts),
+  ftpDisconnect: (sid) => ipcRenderer.invoke('ftp:disconnect', sid),
+  ftpList: (virtualPath) => ipcRenderer.invoke('ftp:list', virtualPath),
+  ftpMkdir: (parent, name) => ipcRenderer.invoke('ftp:mkdir', parent, name),
+  ftpRename: (virtualPath, newName) => ipcRenderer.invoke('ftp:rename', virtualPath, newName),
+  ftpDelete: (paths) => ipcRenderer.invoke('ftp:delete', paths),
+  ftpDownload: (sid, remotePaths, localDir, jobId) => ipcRenderer.invoke('ftp:download', sid, remotePaths, localDir, jobId),
+  ftpUpload: (sid, localSources, remoteDir, jobId) => ipcRenderer.invoke('ftp:upload', sid, localSources, remoteDir, jobId),
 
   // network
   netInterfaces: () => ipcRenderer.invoke('net:interfaces'),
@@ -57,4 +68,5 @@ contextBridge.exposeInMainWorld('explorerAPI', {
   onProgress: (cb) => ipcRenderer.on('fs:progress', (_e, data) => cb(data)),
   onScanProgress: (cb) => ipcRenderer.on('net:scanProgress', (_e, data) => cb(data)),
   onMaximizeChange: (cb) => ipcRenderer.on('win:maximizeChange', (_e, data) => cb(data)),
+  onVolumesChanged: (cb) => ipcRenderer.on('volumes:changed', () => cb()),
 });
